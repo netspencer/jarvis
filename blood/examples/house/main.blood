@@ -1,0 +1,17 @@
+namespace house
+
+priv fn describe(v:smarthome.Vacuum) -> str {
+    let battery=match v.battery { .Some(n) => "$n%", .None => "unknown" }
+    "${v.state} · $battery"
+}
+
+pub fn main() fails {std.sys.IoError} {
+    let battery=std.json.Value.parse(r#"{"value":84}"#) ?? .Null
+    let work=std.json.Value.parse(r#"{"stationState":{"state":"drying"}}"#) ?? .Null
+    let state=std.json.Value.parse(r#"{"state":"docked","attributes":{"battery_level":84}}"#) ?? .Null
+    let direct=ecovacs.vacuum(battery,.Null,work)
+    let bridge=homeassistant.vacuum(state)
+    provide {std.sys.Host} {
+        std.sys.Stdio.write_out("Ecovacs          ${describe(direct)}\nHome Assistant   ${describe(bridge)}\n")?
+    }
+}

@@ -1,7 +1,6 @@
 namespace server
 
 priv const CLOUD:str = "https://portal-na.ecouser.net/api/"
-priv const CLASS:str = "sxbjy2"
 
 priv struct Bot {
     auth:str = ""
@@ -60,7 +59,7 @@ priv fn connect_bot() -> Bot needs {System,std.sys.Fs,std.sys.Env} {
         let devices = core.field(res,"devices")
         for i in 0..devices.len() {
             let d = devices.at(i) ?? .Null
-            if core.text(d,"class") != CLASS { continue }
+            if core.text(d,"class") != ecovacs.CLASS { continue }
             let did = core.text(d,"did")
             if did.is_empty() || (!bot.did.is_empty() && did!=bot.did) { return Bot {} }
             bot = Bot {auth:auth.clone(),uid:user.clone(),did:did.clone(),resource:core.text(d,"resource")}
@@ -69,18 +68,15 @@ priv fn connect_bot() -> Bot needs {System,std.sys.Fs,std.sys.Env} {
     bot
 }
 
-priv fn device_call(b:Bot,cmd:str,args:str) -> std.json.Value needs {System} {
+priv fn device_call(b:Bot,cmd:ecovacs.Command) -> std.json.Value needs {System} {
     if b.did.is_empty() { return .Null }
-    let url = "iot/devmanager.do?mid=$CLASS&did=${escape(b.did)}&td=q&u=${escape(b.uid)}&cv=1.67.3&t=a&av=1.3.1"
-    let part = if args.is_empty() { "" } else { ",\"body\":{\"data\":$args}" }
-    let payload = "{\"header\":{\"pri\":\"1\",\"ts\":${System.now()},\"tzm\":480,\"ver\":\"0.0.50\"}$part}"
-    let r = portal(url,"{\"auth\":${b.auth},\"cmdName\":${quote(cmd)},\"payload\":$payload,\"payloadType\":\"j\",\"td\":\"q\",\"toId\":${quote(b.did)},\"toRes\":${quote(b.resource)},\"toType\":\"$CLASS\"}")
-    if core.text(r,"ret")!="ok" { return .Null }
-    core.field(core.field(r,"resp"),"body")
+    let url = "iot/devmanager.do?mid=${ecovacs.CLASS}&did=${escape(b.did)}&td=q&u=${escape(b.uid)}&cv=1.67.3&t=a&av=1.3.1"
+    let body = ecovacs.envelope(cmd,parse(b.auth),b.did,b.resource,System.now())
+    return ecovacs.reply(portal(url,body))
 }
 
-priv fn observe(b:Bot,cmd:str,args:str) -> std.json.Value needs {System} {
-    let body = device_call(b,cmd,args)
+priv fn observe(b:Bot,query:ecovacs.Query) -> std.json.Value needs {System} {
+    let body = device_call(b,.Read(query.clone()))
     if core.num(body,"code")!=0 { return .Null }
     core.field(body,"data")
 }
@@ -109,7 +105,7 @@ priv fn probe() needs {std.sys.Fs,std.sys.Env,std.sys.Stdio,System} fails {std.s
             std.sys.Stdio.write_out("US session or device selection unavailable.\n")?
             return
         }
-        let battery = observe(bot,"getBattery","")
-        let maps = observe(bot,"getCachedMapInfo","")
+        let battery = observe(bot,.Battery)
+        let maps = observe(bot,.Maps)
         std.sys.Stdio.write_out("Device selected. Battery ${core.num(battery,"value")}%. Map count ${core.field(maps,"info").len()}.\n")?
 }

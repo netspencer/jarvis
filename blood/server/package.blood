@@ -12,6 +12,9 @@ Package {
         }
     }
     deps: [
+        Dep { name: "smarthome", source: .Path { path: "../pkg/smarthome" } }
+        Dep { name: "ecovacs", source: .Path { path: "../pkg/ecovacs" } }
+        Dep { name: "homeassistant", source: .Path { path: "../pkg/homeassistant" } }
         Dep { name: "core", source: .Path { path: "../core" } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

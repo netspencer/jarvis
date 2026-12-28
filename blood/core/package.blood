@@ -1,1 +1,1 @@
-Package { name: "core", caps: [] }
+Package { name: "core", caps: [], deps: [Dep { name: "smarthome", source: .Path { path: "../pkg/smarthome" } }] }

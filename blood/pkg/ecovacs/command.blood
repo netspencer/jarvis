@@ -1,0 +1,51 @@
+namespace ecovacs
+
+pub const CLASS:str = "sxbjy2"
+
+pub enum Query {
+    Battery, Maps, Work, Charge, Position,
+    Trace(u64), Layout(str), Rooms(str),
+}
+
+// Keep observations and physical actions distinct in the transport API.
+pub enum Command {
+    Read(Query),
+    CleanRoom(u64),
+}
+
+pub fn command(cmd:Command) -> (str,str) {
+    match cmd {
+        .CleanRoom(id) => ("clean_V2","{\"act\":\"start\",\"content\":{\"type\":\"freeClean\",\"value\":\"1,$id\"}}")
+        .Read(q) => match q {
+            .Battery => ("getBattery","")
+            .Charge => ("getChargeState","")
+            .Work => ("getWorkState","")
+            .Maps => ("getCachedMapInfo","")
+            .Position => ("getPos",r#"["chargePos","deebotPos"]"#)
+            .Trace(start) => ("getMapTrace","{\"pointCount\":200,\"traceStart\":$start}")
+            .Layout(mid) => ("getMapInfo_V2","{\"mid\":${std.json.encode(mid)},\"type\":\"0\"}")
+            .Rooms(mid) => ("getMapSet_V2","{\"mid\":${std.json.encode(mid)},\"type\":\"ar\"}")
+        }
+    }
+}
+
+pub fn envelope(cmd:Command,auth:std.json.Value,did:str,resource:str,now:u64) -> str {
+    let (name,args)=command(cmd)
+    let part = if args.is_empty() { "" } else { ",\"body\":{\"data\":$args}" }
+    let payload = "{\"header\":{\"pri\":\"1\",\"ts\":$now,\"tzm\":480,\"ver\":\"0.0.50\"}$part}"
+    "{\"auth\":${auth.encode()},\"cmdName\":${std.json.encode(name)},\"payload\":$payload,\"payloadType\":\"j\",\"td\":\"q\",\"toId\":${std.json.encode(did)},\"toRes\":${std.json.encode(resource)},\"toType\":\"$CLASS\"}"
+}
+
+pub fn reply(r:std.json.Value) -> std.json.Value {
+    if smarthome.text(r,"ret")!="ok" { return .Null }
+    smarthome.field(smarthome.field(r,"resp"),"body")
+}
+
+test "one pass room actions never select automatic cleaning" {
+    let (name,args)=command(.CleanRoom(7))
+    assert name=="clean_V2" && args==r#"{"act":"start","content":{"type":"freeClean","value":"1,7"}}"#
+    let read=std.json.Value.parse(envelope(.Read(.Battery),.Null,"robot","resource",42))?
+    assert smarthome.text(read,"cmdName")=="getBattery"
+    assert smarthome.field(smarthome.field(read,"payload"),"body").is_null()
+    assert reply(std.json.Value.parse(r#"{"ret":"error","resp":{"body":{"code":0}}}"#)?).is_null()
+}

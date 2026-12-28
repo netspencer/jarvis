@@ -51,8 +51,8 @@ priv fn authorize_status(id:str,tv:bool) -> http.Response needs {System,std.sys.
     if tv { return json(200,r#"{"authenticated":true}"#) }
     let name=sql("SELECT name FROM devices WHERE id=?",[id.clone()])
     let mapped=!env("JARVIS_ECOVACS_DIR").is_empty()
-    let hub=!mapped && ha_ready() && setting("HA_VACUUM_ENTITY").starts_with("vacuum.")
-    let scene=if ha_ready() && setting("HA_SCENE_ENTITY").starts_with("scene.") {setting("HA_SCENE_NAME")} else {""}
+    let hub=!mapped && ha_ready() && homeassistant.valid(setting("HA_VACUUM_ENTITY"),"vacuum")
+    let scene=if ha_ready() && homeassistant.valid(setting("HA_SCENE_ENTITY"),"scene") {setting("HA_SCENE_NAME")} else {""}
     json(200,"{\"authenticated\":true,\"role\":\"controller\",\"device_id\":${quote(id)},\"device_name\":${quote(name)},\"vacuum_enabled\":${mapped || hub},\"vacuum_control\":$hub,\"vacuum_map\":$mapped,\"home_scene_name\":${quote(scene)}}")
 }
 

@@ -12,34 +12,30 @@ priv fn ha_ready() -> bool needs {std.sys.Env} {
 
 priv fn ha_status() -> str needs {System,std.sys.Env} {
     let entity=setting("HA_VACUUM_ENTITY")
-    if !ha_ready() || !entity.starts_with("vacuum.") { return r#"{"state":"unavailable"}"# }
+    if !ha_ready() || !homeassistant.valid(entity,"vacuum") { return r#"{"state":"unavailable"}"# }
     let data=web("${setting("HA_URL")}/api/states/${escape(entity)}","Authorization: Bearer ${setting("HA_TOKEN")}","")
-    let state=core.text(data,"state")
-    let battery=core.field(core.field(data,"attributes"),"battery_level")
-    let level=if (battery.as_u64() ?? 101)<=100 {battery.encode()} else {"null"}
-    "{\"state\":${quote(state)},\"battery\":$level,\"observed_at\":${System.now()}}"
+    let reading=homeassistant.vacuum(data)
+    let level=match reading.battery { .Some(n) => "$n", .None => "null" }
+    "{\"state\":${quote(reading.state)},\"battery\":$level,\"observed_at\":${System.now()} }"
 }
 
 priv fn external(who:str,op:str,args:std.json.Value) -> Outcome needs {System,std.sys.Env} {
-    let service=""
+    let action:homeassistant.Action=.ActivateScene
     let entity=""
     if op=="home.activate_scene" && core.text(args,"scene_name")==setting("HA_SCENE_NAME") && !setting("HA_SCENE_NAME").is_empty() {
-        service="scene/turn_on"
         entity=setting("HA_SCENE_ENTITY")
-        if !entity.starts_with("scene.") { return reject("No configured scene.") }
     } else if op=="vacuum.command" && env("JARVIS_ECOVACS_DIR").is_empty() {
         entity=setting("HA_VACUUM_ENTITY")
-        if !entity.starts_with("vacuum.") { return reject("No configured vacuum.") }
-        service=match core.text(args,"action") {
-            "start" => "vacuum/start"
-            "pause" => "vacuum/pause"
-            "dock" => "vacuum/return_to_base"
+        action=match core.text(args,"action") {
+            "start" => .Start
+            "pause" => .Pause
+            "dock" => .Dock
             _ => return reject("Unknown action.")
         }
     } else { return reject("Action unavailable.") }
     if !ha_ready() || sql("SELECT id FROM devices WHERE id=? AND revoked_at IS NULL",[who.clone()])!=who { return reject("Home Assistant unavailable.") }
-    let body="{\"entity_id\":${quote(entity)}}"
-    let status=System.fetch("${setting("HA_URL")}/api/services/$service","Authorization: Bearer ${setting("HA_TOKEN")}\nContent-Type: application/json",body)
+    let .Some(req)=homeassistant.service(entity,action) else { return reject("Invalid Home Assistant entity.") }
+    let status=System.fetch("${setting("HA_URL")}${req.path}","Authorization: Bearer ${setting("HA_TOKEN")}\nContent-Type: application/json",req.body)
     let _=bytes()
     if status>=200 && status<300 {
         return Outcome {status:"accepted_unconfirmed_state",message:"Home Assistant accepted the request."}

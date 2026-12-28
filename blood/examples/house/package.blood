@@ -1,0 +1,10 @@
+Package {
+    name: "house"
+    entry: "house.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "smarthome", source: .Path { path: "../../pkg/smarthome" } }
+        Dep { name: "ecovacs", source: .Path { path: "../../pkg/ecovacs" } }
+        Dep { name: "homeassistant", source: .Path { path: "../../pkg/homeassistant" } }
+    ]
+}

@@ -7,7 +7,7 @@ priv fn observed_status() -> str needs {System} {
     if at>t || at+90<t { r#"{"state":"unavailable","battery":null}"# } else { raw }
 }
 
-priv fn layout(plan:Plan,dir:str) -> str needs {std.sys.Fs} {
+priv fn layout(plan:ecovacs.Plan,dir:str) -> str needs {std.sys.Fs} {
     let model=std.sys.Fs.read("$dir/ecovacs-${plan.revision}.glb") ?? []
     let has=model.len()>=12
     "{\"revision\":${quote(plan.revision)},\"rooms\":${plan.rooms},\"viewBox\":${quote(plan.bounds)},\"has_model\":$has}"
@@ -27,13 +27,9 @@ priv fn queue_room(args:std.json.Value,rid:str) -> Outcome needs {System} {
     Outcome {status:"accepted_unconfirmed_state",message:"Room requested. Waiting for the robot."}
 }
 
-priv fn clean_args(id:u64) -> str {
-    "{\"act\":\"start\",\"content\":{\"type\":\"freeClean\",\"value\":\"1,$id\"}}"
-}
-
 // Claim once before any network access. A crash after claiming never retries a
 // physical action. Expire unclaimed requests instead of running them on restart.
-priv fn run_job(bot:Bot,mut plan:Plan,dir:str) -> bool needs {System,std.sys.Fs} {
+priv fn run_job(bot:Bot,mut plan:ecovacs.Plan,dir:str) -> bool needs {System,std.sys.Fs} {
     if !begin() { return false }
     let _=sql("UPDATE blood_jobs SET state='expired' WHERE state='queued' AND submitted<unixepoch()-15",[])
     let id=sql("UPDATE blood_jobs SET state='checking',updated=unixepoch() WHERE id=(SELECT id FROM blood_jobs WHERE state='queued' LIMIT 1) RETURNING id",[])
@@ -44,11 +40,11 @@ priv fn run_job(bot:Bot,mut plan:Plan,dir:str) -> bool needs {System,std.sys.Fs}
     if !fresh.revision.is_empty() && fresh.revision==plan.revision && can_clean(args) {
         let (robot,station)=read_work(bot)
         state="busy"
-        if (robot=="idle" || robot=="docked") && station!="washing_mop" && station!="emptying_dustbin" {
+        if smarthome.can_clean(robot,station) {
             let marked=sql("UPDATE blood_jobs SET state='uncertain',updated=unixepoch() WHERE id=? AND state='checking' AND submitted>=unixepoch()-35 AND EXISTS(SELECT 1 FROM operation_receipts r JOIN devices d ON r.caller_device_id=d.id WHERE r.receipt_id=blood_jobs.id AND d.revoked_at IS NULL) RETURNING id",[id.clone()])
             if marked==id {
                 let room=core.num(args,"room_id")
-                let reply=device_call(bot,"clean_V2",clean_args(room))
+                let reply=device_call(bot,.CleanRoom(room))
                 state=if core.field(reply,"code").as_u64()==.Some(0) {"accepted"} else {"uncertain"}
                 put("last_request","{\"room_id\":$room,\"requested_at\":${quote(now())}}")
             }
@@ -77,7 +73,7 @@ priv fn watch() needs {System,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.s
     put("rooms",rooms)
     if !plan.revision.is_empty() { put("verified_layout",rooms) }
     std.sys.Stdio.write_out("Ecovacs ready. Rooms ${parse(plan.rooms).len()}. Model ${core.flag(parse(rooms),"has_model")}.\n")?
-    let route=Route {}
+    let route=ecovacs.Route {}
     let fast_until:u64=0
     let renew=System.now()+86400*6
     let errors:u64=0
@@ -88,7 +84,7 @@ priv fn watch() needs {System,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.s
             if plan.revision.is_empty() || (!route.active && System.now()>=refresh_at) {
                 let next=load_plan(bot)
                 if !next.revision.is_empty() {
-                    if next.revision!=plan.revision { route=Route {} }
+                    if next.revision!=plan.revision { route=ecovacs.Route {} }
                     plan=next.clone()
                     let current=layout(plan,dir)
                     put("rooms",current)
@@ -111,15 +107,11 @@ priv fn watch() needs {System,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.s
             if sql("SELECT count(*) FROM blood_jobs WHERE state='queued'",[])!="0" {
                 let prev=plan.revision.clone()
                 if run_job(bot,mut plan,dir) { fast_until=System.now()+60 }
-                if plan.revision!=prev { route=Route {} }
+                if plan.revision!=prev { route=ecovacs.Route {} }
                 break
             }
         }
     }
-}
-
-test "one pass room actions never select automatic cleaning" {
-    assert clean_args(7)==r#"{"act":"start","content":{"type":"freeClean","value":"1,7"}}"#
 }
 
 test "missing or stale tracking prevents dispatch and a retry cannot enqueue two jobs" {
