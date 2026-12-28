@@ -1,0 +1,47 @@
+namespace core
+
+pub fn field(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? .Null
+}
+
+pub fn text(v: std.json.Value, key: str) -> str {
+    field(v, key).as_str() ?? ""
+}
+
+pub fn flag(v: std.json.Value, key: str) -> bool {
+    field(v, key).as_bool() ?? false
+}
+
+pub fn num(v: std.json.Value, key: str) -> u64 {
+    field(v, key).as_u64() ?? 0
+}
+
+pub fn ready(status: std.json.Value) -> bool {
+    let state = text(status, "state")
+    (state == "idle" || state == "docked") && text(status, "station") != "washing_mop"
+}
+
+pub fn valid_room(layout: std.json.Value, revision: str, room: str) -> bool {
+    if revision.is_empty() || revision != text(layout, "revision") { return false }
+    let rooms = field(layout, "rooms")
+    for i in 0..rooms.len() {
+        let entry = rooms.at(i) ?? .Null
+        if field(entry, "id").is_number() && field(entry, "id").encode() == room { return true }
+    }
+    false
+}
+
+pub fn can_start(layout: std.json.Value, status: std.json.Value, revision: str, room: str) -> bool {
+    ready(status) && valid_room(layout, revision, room)
+}
+
+test "only an idle current-map room can start a job" {
+    let layout = std.json.Value.parse(r#"{"rooms":[{"id":7}],"revision":"abcd"}"#)?
+    let idle = std.json.Value.parse(r#"{"state":"docked"}"#)?
+    let wash = std.json.Value.parse(r#"{"state":"docked","station":"washing_mop"}"#)?
+    assert can_start(layout, idle, "abcd", "7")
+    assert !can_start(layout, idle, "old", "7")
+    assert !can_start(layout, idle, "abcd", "8")
+    assert !can_start(layout, wash, "abcd", "7")
+    assert !can_start(layout, .Null, "abcd", "7")
+}

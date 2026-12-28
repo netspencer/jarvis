@@ -1,0 +1,117 @@
+namespace server
+
+priv const HOST: str = "127.0.0.1:8797"
+priv const ORIGIN: str = "http://127.0.0.1:8797"
+priv const ADAPTER: str = "http://127.0.0.1:8787"
+
+priv fn asset(path: str, mime: str) -> http.Response needs { std.sys.Fs } {
+    let data = std.sys.Fs.read("public/$path") catch { _ => return http.Response.empty(404) }
+    http.Response.bytes(200, move data).with_content_type(mime)
+}
+
+priv fn is_model(path: str) -> bool {
+    let prefix = "/api/vacuum/model/"
+    if !path.starts_with(prefix) || path.len() != prefix.len()+64 { return false }
+    for i in prefix.len()..path.len() {
+        let b = path.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+priv fn allowed(path: str, post: bool) -> bool {
+    if post {
+        return path == "/api/auth/pair" || path == "/api/auth/logout" || path == "/api/commands" || path == "/api/turns"
+    }
+    path == "/api/auth/status" || path == "/api/snapshot" || path == "/api/vacuum" ||
+        path == "/api/vacuum/history" || path == "/api/vacuum/rooms" || is_model(path)
+}
+
+priv fn read_adapter(req: http.Request, path: str, post: bool) -> http.ClientResponse needs { http.Client } fails { http.InvalidHeader, http.ClientError } {
+    let out = http.ClientRequest.new(if post { .Post } else { .Get }, "$ADAPTER$path")
+        .with_max_response_bytes(24*1024*1024)
+        .with_timeout(http.ClientTimeout { headers_ms: 45000, total_ms: 50000 })
+    let cookies = req.header("cookie") ?? ""
+    for pair in cookies.split(";") {
+        if pair.trim().starts_with("jarvis_controller_session=") {
+            out = out.with_header("Cookie", pair.trim())?
+            break
+        }
+    }
+    if post {
+        out = out.with_header("Origin", ADAPTER)?
+        out = out.with_json_body(std.text.from_utf8_lossy(req.body_bytes()))
+    }
+    http.Client.execute(out)?
+}
+
+priv fn serve(req: http.Request) -> http.Response needs { std.sys.Fs, http.Client } fails { http.InvalidHeader, http.ClientError } {
+    let path = std.text.from_utf8_lossy(req.path())
+    let post = req.method() == .Post
+    if (req.header("host") ?? "") != HOST { return http.Response.empty(403) }
+    if !post && req.method() != .Get { return http.Response.empty(405) }
+    if (req.header("origin") ?? "") != ORIGIN && (post || req.header("origin").is_some()) {
+        return http.Response.empty(403)
+    }
+    if !post {
+        match path {
+            "/" => return asset("index.html", "text/html; charset=utf-8")
+            "/app.wasm" => return asset("app.wasm", "application/wasm")
+            "/host.js" => return asset("host.js", "text/javascript")
+            "/style.css" => return asset("style.css", "text/css")
+            "/health" => return http.Response.text(200, "jarvis-blood")
+            _ => ()
+        }
+    }
+    if !allowed(path, post) { return http.Response.empty(404) }
+    if post && !(req.header("content-type") ?? "").starts_with("application/json") { return http.Response.empty(415) }
+    if path == "/api/commands" {
+        let cmd = std.json.Value.parse_bytes(req.body_bytes()) ?? .Null
+        if core.text(cmd, "operation") == "vacuum.clean_room" {
+            let args = core.field(cmd, "args")
+            let rooms = read_adapter(req, "/api/vacuum/rooms", false)?
+            let status = read_adapter(req, "/api/vacuum", false)?
+            if !rooms.is_ok() || !status.is_ok() { return http.Response.empty(503) }
+            if !core.can_start(std.json.Value.parse_bytes(rooms.bytes()) ?? .Null,
+                std.json.Value.parse_bytes(status.bytes()) ?? .Null,
+                core.text(args,"revision"), core.field(args,"room_id").encode()) {
+                return http.Response.text(409, "Room or robot state changed")
+            }
+        }
+    }
+    let reply = read_adapter(req, path, post)?
+    let cookie = reply.headers.get("set-cookie")
+    let mime = if is_model(path) && reply.is_ok() { "model/gltf-binary" } else { "application/json" }
+    let result = http.Response.bytes(reply.status, move reply.body).with_content_type(mime)
+    if cookie is .Some(value) { result = result.with_header("Set-Cookie", value) }
+    result
+}
+
+priv layer Jarvis: http.App needs { std.sys.Fs, http.Client } {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut req: http.Request) -> http.Response {
+        let res = serve(req) catch { _ => http.Response.empty(502) }
+        res.with_header("Cache-Control", "private, no-store")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Cross-Origin-Resource-Policy", "same-origin")
+            .with_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; connect-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), Jarvis } {
+        let addr = std.sys.SocketAddr.parse_ip("127.0.0.1", 8797)?
+        let fd = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64 })?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Stdio.write_out("Jarvis · $ORIGIN\n")?
+        http.serve_on(fd, http.ServeOptions {}, { _ => .Continue })?
+    }
+}
+
+test "only fixed adapter operations are reachable" {
+    assert allowed("/api/vacuum", false)
+    assert !allowed("/api/vacuum", true)
+    assert !allowed("/api/vacuum/model/../../private", false)
+    assert !allowed("/api/commands", false)
+    assert !allowed("/api/anything", true)
+}

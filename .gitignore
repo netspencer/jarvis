@@ -58,3 +58,7 @@ ecovacs-status.json
 ecovacs-history.json
 ecovacs-rooms.sock
 ecovacs-*.glb
+/.local/
+/blood/public/host.js
+/blood/public/app.wasm
+/blood/bin/
