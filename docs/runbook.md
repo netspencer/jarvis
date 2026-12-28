@@ -94,6 +94,8 @@ The controller refreshes status every 15 seconds. Only a hub that reports batter
 
 Run `uv run ops/scripts/ecovacs-discover.py` from the repository in a private terminal. Use the account country and enter the password and any emailed code only at the prompts. Stay in the same process while waiting for the code. The script stores a random client ID in `~/.config/jarvis/ecovacs-client-id` and prints device classes. It does not save passwords, codes or access tokens, register a vacuum in Jarvis, or send cleaning commands.
 
+For the T90S OMNI class `sxbjy2`, run `uv run ops/scripts/ecovacs-discover.py --status` to check battery, charging, work state and related product classes directly through Ecovacs. This works independently of Home Assistant and requires exactly one matching vacuum for status queries. An unknown reading means no matching observation was decoded. A shared UI family alone does not establish command compatibility.
+
 The script pins a [proposed upstream login change](https://github.com/DeebotUniverse/client.py/pull/2114) because the released client returned error 0003 when requesting verification. First use may compile Rust dependencies. Run `uv run ops/scripts/test_ecovacs.py` to check the mocked flow without signing in. A recognized class indicates an available device profile. Verify real capabilities before relying on that profile.
 
 ### Running Dev Profile Locally

@@ -2,8 +2,9 @@
 # requires-python = ">=3.14,<3.15"
 # dependencies = ["deebot-client @ https://github.com/DeebotUniverse/client.py/archive/35173e72d9582263c418e878b1796e8225b5d4c5.tar.gz"]
 # ///
-"""Run with uv run ops/scripts/ecovacs-discover.py. Lists classes only, no robot commands."""
+"""Run with uv run ops/scripts/ecovacs-discover.py. Use --status for read-only T90S checks."""
 
+import argparse
 import asyncio
 import logging
 import re
@@ -16,6 +17,11 @@ from pathlib import Path
 import aiohttp
 from deebot_client.api_client import ApiClient
 from deebot_client.authentication import Authenticator, create_rest_config
+from deebot_client.commands.json.battery import GetBattery
+from deebot_client.commands.json.charge_state import GetChargeState
+from deebot_client.commands.json.work_state import GetWorkState
+from deebot_client.events import AvailabilityEvent, BatteryEvent, StateEvent
+from deebot_client.events.station import StationEvent
 from deebot_client.exceptions import (
     AuthenticationError, DeviceVerificationRequiredError,
     InvalidAuthenticationError, InvalidVerificationCodeError,
@@ -54,7 +60,65 @@ def explain_error(stage, exc):
     return prefix + "."
 
 
-async def discover():
+T90S = "sxbjy2"
+
+
+class Readings:
+    """Collect only typed observations, without registering another model's capabilities."""
+
+    def __init__(self):
+        self.battery = None
+        self.robot = None
+        self.station = None
+        self.offline = False
+
+    def notify(self, event):
+        if isinstance(event, BatteryEvent) and type(event.value) is int and 0 <= event.value <= 100:
+            self.battery = event.value
+        elif isinstance(event, StateEvent):
+            self.robot = event.state.name.lower()
+        elif isinstance(event, StationEvent):
+            self.station = event.state.name.lower()
+        elif isinstance(event, AvailabilityEvent) and not event.available:
+            self.offline = True
+
+
+async def read_status(auth, devices):
+    matches = [device for device in devices if device.get("class") == T90S]
+    if len(matches) != 1:
+        print(f"Expected one {T90S} vacuum, found {len(matches)}. Skipping status.")
+        return
+    readings = Readings()
+    for query in (GetBattery(), GetChargeState(), GetWorkState()):
+        result = await query.execute(auth, matches[0], readings)
+        if readings.offline:
+            print("Vacuum reported offline.")
+            break
+        if not result.device_reached:
+            print(f"{query.NAME} returned no usable reading.")
+    battery = f"{readings.battery}%" if readings.battery is not None else "unknown"
+    print(f"Battery {battery} | Robot {readings.robot or 'unknown'} | Station {readings.station or 'unknown'}")
+
+
+async def compare_profiles(client):
+    # This is a catalog similarity hint only. Never alias hardware based on it.
+    try:
+        catalog = await client.get_product_iot_map()
+        family = catalog.get(T90S, {}).get("UILogicId")
+        if not family:
+            print("No UI family listed for this class.")
+            return
+        related = sorted(
+            key for key, product in catalog.items()
+            if isinstance(product, dict) and product.get("UILogicId") == family
+            and key != T90S and re.fullmatch("[a-z0-9]{6}", key)
+        )
+        print("Related UI classes", ", ".join(related[:20]) or "none")
+    except Exception as exc:
+        print(explain_error("catalog lookup", exc))
+
+
+async def discover(status=False):
     country = input("Account country code (e.g. US): ").strip().upper()
     if not re.fullmatch("[A-Z]{2}", country):
         raise SystemExit("Enter a two-letter country code.")
@@ -76,7 +140,8 @@ async def discover():
                 stage = "email verification"
                 await auth.verify_device(getpass("Email code: "))
             stage = "device listing"
-            devices = await ApiClient(auth).get_devices()
+            client = ApiClient(auth)
+            devices = await client.get_devices()
         except Exception as exc:
             raise SystemExit(explain_error(stage, exc)) from None
         rows = [(d.api, "recognized") for d in devices.mqtt]
@@ -89,6 +154,9 @@ async def discover():
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", model):
                 model = "unknown"
             print(f"Device class {model} ({support})")
+        if status:
+            await read_status(auth, [device for device, _ in rows])
+            await compare_profiles(client)
 
 
 if __name__ == "__main__":
@@ -96,7 +164,11 @@ if __name__ == "__main__":
         raise SystemExit("Use an interactive terminal.")
     warnings.simplefilter("error", GetPassWarning)
     logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--status", action="store_true",
+                        help="Read battery, charge and work state for one sxbjy2 vacuum")
+    args = parser.parse_args()
     try:
-        asyncio.run(discover())
+        asyncio.run(discover(args.status))
     except Exception as exc:
         sys.exit(f"Discovery failed ({type(exc).__name__}). Check account region and sign-in.")

@@ -9,12 +9,51 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 script = runpy.run_path(str(Path(__file__).with_name("ecovacs-discover.py")))
 
 
 class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_status_uses_only_reads_for_the_matching_class(self):
+        payloads = {
+            "getBattery": {"value": 0},
+            "getChargeState": {"isCharging": 1},
+            "getWorkState": {"robotState": {"state": "idle"}, "stationState": {"state": "drying"}},
+        }
+        calls = []
+
+        async def respond(path, payload, **kwargs):
+            calls.append((payload["cmdName"], payload["toId"]))
+            body = {"code": 0, "msg": "ok", "data": payloads[payload["cmdName"]]}
+            return {"ret": "ok", "resp": {"header": {"fwVer": "1.8.2"}, "body": body}}
+
+        auth = SimpleNamespace(authenticate=AsyncMock(return_value=SimpleNamespace(user_id="user")),
+                               post_authenticated=respond)
+        robot = {"class": "sxbjy2", "did": "private", "resource": "robot"}
+        with redirect_stdout(io.StringIO()) as output:
+            await script["read_status"](auth, [{"class": "other"}, robot])
+        self.assertEqual(calls, [(name, "private") for name in payloads])
+        self.assertEqual(output.getvalue(), "Battery 0% | Robot docked | Station drying_mop\n")
+
+    async def test_ambiguous_or_missing_vacuum_sends_nothing(self):
+        auth = AsyncMock()
+        with redirect_stdout(io.StringIO()):
+            for count in [0, 2]:
+                await script["read_status"](auth, [{"class": "sxbjy2"}] * count)
+        auth.authenticate.assert_not_called()
+
+    async def test_catalog_prints_only_class_codes(self):
+        client = AsyncMock()
+        client.get_product_iot_map.return_value = {
+            "sxbjy2": {"UILogicId": "family"},
+            "twunby": {"UILogicId": "family", "name": "private"},
+            "other1": {"UILogicId": "another"},
+        }
+        with redirect_stdout(io.StringIO()) as output:
+            await script["compare_profiles"](client)
+        self.assertEqual(output.getvalue(), "Related UI classes twunby\n")
+
     def test_error_redaction(self):
         exc = script["AuthenticationError"](
             "failure code 4321 (mail limit secret@example.com) for call https://private"
