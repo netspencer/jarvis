@@ -74,6 +74,7 @@ export type OperationName =
 export type RunCommand = (operation: OperationName, args: Record<string, unknown>) => Promise<OperationReceipt | null>;
 
 export interface RoomLayout {
+  last_request?: { room_id: number; requested_at: string } | null;
   viewBox: string;
   revision: string;
   rooms: { id: number; name: string; path: string }[];

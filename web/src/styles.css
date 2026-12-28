@@ -1327,3 +1327,11 @@ code {
   .room-choices button[aria-pressed] { padding:6px; gap:3px; font-size:.89rem; }
   .floor-plan { height:320px; }
 }
+
+.room-heading h2.vacuum-active { color:#076c54; font-size:1.65rem; }
+.vacuum-active::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 10px 3px 0; background:#059669; }
+.room-observation { display:flex; flex-wrap:wrap; gap:5px 18px; font-size:.94rem; margin:-4px 0 16px; line-height:1.45; }
+.floor-plan > g.is-target path { fill:#78dbbc; stroke:#047857; stroke-width:3; }
+.floor-plan .is-target circle { fill:#04604b; }
+.floor-plan .is-target text { fill:white; }
+.room-choices button[data-target=true] { background:#dcfce7; color:#065f46; border-color:#059669; opacity:1; }

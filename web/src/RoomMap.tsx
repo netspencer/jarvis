@@ -30,8 +30,8 @@ function labelPoint(path: SVGPathElement) {
   return best;
 }
 
-function Zone({ room, selected, choose }: {
-  room: RoomLayout['rooms'][number]; selected: boolean; choose: () => void;
+function Zone({ room, selected, targeted, choose }: {
+  room: RoomLayout['rooms'][number]; selected: boolean; targeted: boolean; choose: () => void;
 }) {
   const shape = useRef<SVGPathElement>(null);
   const [point, setPoint] = useState<{x: number; y: number}>();
@@ -39,7 +39,7 @@ function Zone({ room, selected, choose }: {
     if (shape.current) setPoint(labelPoint(shape.current));
   }, [room.path]);
   return (
-    <g onClick={choose} className={selected ? 'is-room-selected' : ''}>
+    <g onClick={choose} className={targeted ? 'is-target' : selected ? 'is-room-selected' : ''}>
       <title>{room.name}</title>
       <path ref={shape} d={room.path} data-testid={'room-path-' + room.id} />
       {point && <g pointerEvents="none" transform={'translate(' + point.x + ' ' + point.y + ')'}>
@@ -67,7 +67,15 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
       if (err instanceof ApiError && err.status === 401) onUnauthorized();
     });
     return () => controller.abort();
-  }, [reload, onUnauthorized]);
+  }, [reload, onUnauthorized, robot?.observed_at]);
+  const active = robot?.state === 'cleaning' || robot?.state === 'returning' || robot?.state === 'paused';
+  useEffect(() => {
+    if (active) {
+      setWaiting(false);
+      setMessage('');
+      setSelected(undefined);
+    }
+  }, [active]);
   useEffect(() => {
     if (!waiting) return;
     const timer = window.setTimeout(() => setWaiting(false), 60000);
@@ -75,10 +83,20 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
   }, [waiting]);
 
   if (!layout) return <>{fallback}</>;
+  const request = layout.last_request;
+  const target = layout.rooms.find(room => room.id === request?.room_id);
+  const reading = robot?.observed_at;
+  const requested = request && new Date(request.requested_at);
+  const age = requested && reading ? reading - requested.getTime() / 1000 : Infinity;
+  const highlight = active && age >= 0 && age < 7200;
+  const stateLabel = ({
+    cleaning: 'Cleaning', returning: 'Returning to dock', paused: 'Paused', docked: 'Docked',
+    idle: 'Idle', unavailable: 'Status unavailable', unknown: 'Checking status', error: 'Robot error'
+  })[robot?.state ?? 'unavailable'];
   const chosen = layout.rooms.find(room => room.id === selected);
   const ready = robot?.state === 'idle' || robot?.state === 'docked';
   function choose(id: number) {
-    if (sending) return;
+    if (sending || active) return;
     setSelected(id);
     if (!waiting) setMessage('');
   }
@@ -90,7 +108,7 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
       const receipt = await runCommand('vacuum.clean_room', { room_id: chosen.id, revision: layout.revision });
       setMessage(chosen.name + ' · ' + (receipt?.message ?? 'No confirmation. Check the robot before retrying.'));
       if (!receipt || ['uncertain', 'accepted_unconfirmed_state'].includes(receipt.status)) setWaiting(true);
-      if (receipt?.status === 'error') setReload(n => n + 1);
+      setReload(n => n + 1);
       setSelected(undefined);
       onRefresh();
     } finally {
@@ -100,26 +118,33 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
   return (
     <>
       <div className="room-heading">
-        <div><span className="cleaning-caption">ECOVACS · T90S OMNI</span><h2>Room cleaning</h2></div>
-        <span className="room-state">{robot?.state ?? 'unavailable'}{robot?.battery != null && ' · ' + robot.battery + '%'}</span>
+        <div><span className="cleaning-caption">ECOVACS · T90S OMNI</span>
+          <h2 role="status" className={active ? 'vacuum-active' : ''}>{stateLabel}</h2>
+        </div>
+        <span className="room-state">{robot?.battery != null && robot.battery + '% battery'}</span>
+      </div>
+      <div className="room-observation">
+        {target && requested && <div>Last request · <strong>{target.name}</strong> at {requested.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</div>}
+        {robot?.station && <div>Station · {robot.station.replaceAll('_', ' ')}</div>}
+        <div className="muted">{reading ? 'Robot update · ' + new Date(reading * 1000).toLocaleTimeString() : 'Waiting for a fresh reading'}</div>
       </div>
       <div className="room-grid">
         <svg className="floor-plan" viewBox={layout.viewBox} aria-label="Select a room on the floor plan">
-          {layout.rooms.map(room => <Zone key={room.id} room={room} selected={selected === room.id} choose={() => choose(room.id)} />)}
+          {layout.rooms.map(room => <Zone key={room.id} room={room} targeted={highlight && room.id === target?.id} selected={selected === room.id} choose={() => choose(room.id)} />)}
         </svg>
         <div className="room-choices">
           {layout.rooms.map(room => (
-            <button key={room.id} type="button" disabled={sending} aria-pressed={selected === room.id}
+            <button key={room.id} type="button" disabled={sending || active} data-target={highlight && room.id === target?.id} aria-pressed={selected === room.id}
               onClick={() => choose(room.id)}><span>{room.id}</span>{room.name}</button>
           ))}
           <button type="button" className="btn btn-primary" disabled={!chosen || sending || waiting || !ready}
             onClick={() => void clean()}>
-            {sending ? 'Sending…' : waiting ? 'Waiting for vacuum' : !ready ? 'Vacuum unavailable' : chosen ? 'Clean ' + chosen.name : 'Select a room'}
+            {sending ? 'Sending…' : active ? stateLabel : waiting ? 'Waiting for vacuum' : !ready ? stateLabel : chosen ? 'Clean ' + chosen.name : 'Select a room'}
           </button>
-          <small className="muted">One pass · Current robot settings</small>
+          <small className="muted">{active ? (highlight ? 'Highlighted room is the requested target' : 'Robot activity reported by Ecovacs') : 'One pass · Current robot settings'}</small>
         </div>
       </div>
-      <p role="status" className="muted room-result">{message || (robot?.station ? 'Station · ' + robot.station.replaceAll('_', ' ') : '')}</p>
+      {message && !active && <p role="status" className="muted room-result">{message}</p>}
     </>
   );
 }

@@ -40,14 +40,14 @@ export function Cleaning({ runCommand, onUnauthorized, canControl, hasMap }: Pro
         setRobot(null);
         setFailed(true);
       }
-      timer = window.setTimeout(update, 15000);
+      timer = window.setTimeout(update, canControl ? 15000 : 4000);
     }
     void update();
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [refresh, busy, onUnauthorized]);
+  }, [refresh, busy, onUnauthorized, canControl]);
 
   async function send(action: 'start' | 'pause' | 'dock') {
     setBusy(true);

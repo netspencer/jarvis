@@ -765,5 +765,15 @@ async fn room_bridge_limits_targets_and_replays_without_redispatch() {
         assert_eq!(receipt.status, status);
     }
     assert_eq!(count.load(Ordering::SeqCst), 1);
+    let layout = phone
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(layout["last_request"]["room_id"], 4);
+    assert!(layout["last_request"]["requested_at"].is_string());
     task.abort();
 }

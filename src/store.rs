@@ -291,6 +291,24 @@ impl Store {
         Ok((revoked_devices, invalidated_codes))
     }
 
+    /// Match the most recent accepted room request to the current map, even across restarts.
+    pub async fn latest_room_request(&self) -> Result<Option<(String, String)>, StoreError> {
+        Ok(self
+            .conn
+            .call(|c| {
+                c.query_row(
+                    "SELECT payload_hash, created_at FROM operation_receipts
+                 WHERE operation = 'vacuum.clean_room' AND status = 'accepted_unconfirmed_state'
+                 ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(tokio_rusqlite::Error::from)
+            })
+            .await?)
+    }
+
     /// Read the most recent receipt created by `device_id`.
     pub async fn get_latest_receipt_for_device(
         &self,

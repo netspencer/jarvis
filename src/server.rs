@@ -678,7 +678,28 @@ async fn control_vacuum_rooms(
     let unavailable = || ApiError::new(StatusCode::NOT_FOUND, "No room map available.");
     let vacuum = state.household.vacuum.as_ref().ok_or_else(unavailable)?;
     let layout = vacuum.rooms().await.ok_or_else(unavailable)?;
-    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(layout)).into_response())
+    // An accepted target is separate from the robot's measured location and activity.
+    let last_request = state
+        .store
+        .latest_room_request()
+        .await?
+        .and_then(|(hash, at)| {
+            layout
+                .rooms
+                .iter()
+                .find(|room| {
+                    canonical_payload_hash(
+                        "vacuum.clean_room",
+                        &serde_json::json!({
+                            "room_id":room.id, "revision":layout.revision
+                        }),
+                    ) == hash
+                })
+                .map(|room| serde_json::json!({"room_id":room.id,"requested_at":at}))
+        });
+    let body = serde_json::json!({"revision":layout.revision,"rooms":layout.rooms,
+        "viewBox":layout.view_box,"last_request":last_request});
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(body)).into_response())
 }
 
 async fn control_vacuum_map(
