@@ -20,6 +20,7 @@ pub struct Frame {
     pub mode: str = ""
     pub playing: bool = false
     pub effect: str = ""
+    pub turn: str = ""
 }
 
 pub struct App {
@@ -44,6 +45,10 @@ pub struct App {
     pub archive: str = ""
     pub saved: std.json.Value = .Null
     pub scene: str = ""
+    pub turn: str = ""
+    pub consent: bool = false
+    pub recording: bool = false
+    pub audio: bool = false
     pub undo: std.json.Value = .Null
     pub live: std.json.Value = .Null
     pub dock: std.json.Value = .Null

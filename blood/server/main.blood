@@ -5,7 +5,7 @@ priv const ORIGIN: str = "http://127.0.0.1:8797"
 priv const ADAPTER: str = "http://127.0.0.1:8787"
 
 priv fn asset(path: str, mime: str) -> http.Response needs { std.sys.Fs } {
-    let data = std.sys.Fs.read("public/$path") catch { _ => return http.Response.empty(404) }
+    let data = std.sys.Fs.read("public/$path") catch { std.sys.IoError { .. } => return http.Response.empty(404) }
     http.Response.bytes(200, move data).with_content_type(mime)
 }
 
@@ -19,7 +19,18 @@ priv fn is_model(path: str) -> bool {
     true
 }
 
+priv fn turn_route(path: str, post: bool) -> bool {
+    let parts = path.split("/")
+    if parts.len() != 5 || parts[1] != "api" || parts[2] != "turns" || parts[3].len() != 36 { return false }
+    for i in 0..36 {
+        let b = parts[3].byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b == '-') { return false }
+    }
+    parts[4] == (if post { "stop" } else { "audio" })
+}
+
 priv fn allowed(path: str, post: bool) -> bool {
+    if turn_route(path,post) { return true }
     if post {
         return path == "/api/auth/pair" || path == "/api/auth/logout" || path == "/api/commands" || path == "/api/turns"
     }
@@ -40,7 +51,12 @@ priv fn read_adapter(req: http.Request, path: str, post: bool) -> http.ClientRes
     }
     if post {
         out = out.with_header("Origin", ADAPTER)?
-        out = out.with_json_body(std.text.from_utf8_lossy(req.body_bytes()))
+        let mime = req.header("content-type") ?? ""
+        if mime.starts_with("multipart/form-data;") && path == "/api/turns" {
+            out = out.with_header("Content-Type", mime)?.with_bytes_body(req.body_bytes().to_vec())
+        } else {
+            out = out.with_json_body(std.text.from_utf8_lossy(req.body_bytes()))
+        }
     }
     http.Client.execute(out)?
 }
@@ -64,7 +80,9 @@ priv fn serve(req: http.Request) -> http.Response needs { std.sys.Fs, http.Clien
         }
     }
     if !allowed(path, post) { return http.Response.empty(404) }
-    if post && !(req.header("content-type") ?? "").starts_with("application/json") { return http.Response.empty(415) }
+    let content_type = req.header("content-type") ?? ""
+    if post && !content_type.starts_with("application/json") &&
+        !(path == "/api/turns" && content_type.starts_with("multipart/form-data;")) { return http.Response.empty(415) }
     if path == "/api/commands" {
         let cmd = std.json.Value.parse_bytes(req.body_bytes()) ?? .Null
         if core.text(cmd, "operation") == "vacuum.clean_room" {
@@ -81,7 +99,8 @@ priv fn serve(req: http.Request) -> http.Response needs { std.sys.Fs, http.Clien
     }
     let reply = read_adapter(req, path, post)?
     let cookie = reply.headers.get("set-cookie")
-    let mime = if is_model(path) && reply.is_ok() { "model/gltf-binary" } else { "application/json" }
+    let mime = if is_model(path) && reply.is_ok() { "model/gltf-binary" }
+        else if turn_route(path,false) && reply.is_ok() { "audio/mpeg" } else { "application/json" }
     let result = http.Response.bytes(reply.status, move reply.body).with_content_type(mime)
     if cookie is .Some(value) { result = result.with_header("Set-Cookie", value) }
     result
@@ -90,7 +109,11 @@ priv fn serve(req: http.Request) -> http.Response needs { std.sys.Fs, http.Clien
 priv layer Jarvis: http.App needs { std.sys.Fs, http.Client } {
     fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
     fn handle(mut req: http.Request) -> http.Response {
-        let res = serve(req) catch { _ => http.Response.empty(502) }
+        let res = serve(req) catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => http.Response.empty(502)
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. }
+                | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => http.Response.empty(400)
+        }
         res.with_header("Cache-Control", "private, no-store")
             .with_header("X-Content-Type-Options", "nosniff")
             .with_header("Cross-Origin-Resource-Policy", "same-origin")
@@ -104,7 +127,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
         let fd = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64 })?
         defer std.sys.Net.close_quiet(move fd)
         std.sys.Stdio.write_out("Jarvis · $ORIGIN\n")?
-        http.serve_on(fd, http.ServeOptions {}, { _ => .Continue })?
+        http.serve_on(fd, http.ServeOptions { config: http.Config { max_body: 10*1024*1024+65536 } }, { _ => .Continue })?
     }
 }
 

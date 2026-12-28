@@ -1,6 +1,7 @@
 // Browser capabilities only. Blood owns the model, request bodies, DOM fragments and transitions.
 import { createFloorScene } from '../web/src/floorScene'
 import { labelPoint } from '../web/src/labelPoint'
+import { VoiceRecorder, AudioPlaybackManager } from '../web/src/voice'
 
 const $ = id => document.getElementById(id)
 const enc = new TextEncoder(), dec = new TextDecoder()
@@ -11,6 +12,54 @@ const handle = wasm.jarvis_open()
 let tick, session = 0
 const pending = new Set(), rendered = new Map()
 let scene, loading, revision, projection, mode, bounds
+let recorder, recording, toast
+const player = new AudioPlaybackManager(()=>{})
+
+function releaseMic() {
+  const old = recorder
+  recorder = recording = undefined
+  old?.cancel()
+}
+function media(view) {
+  if (view.effect==='silence') player.stop()
+  if (view.effect==='speak') player.playTurn(view.turn,'/api/turns/'+view.turn+'/audio')
+  if (view.effect==='discard') releaseMic()
+  if (view.effect==='record') {
+    releaseMic()
+    player.stop()
+    const mine = new VoiceRecorder({
+      onElapsedMs:()=>{},
+      onAutoStop:done,
+      onError:()=>{if (recorder===mine) send('mic_error')},
+      onCanceled:()=>{if (recorder===mine) send('discard')}
+    })
+    function done(take) {
+      if (mine!==recorder || !take) return
+      recording=take
+      send('recorded',take.turnId)
+    }
+    recorder=mine
+    mine.start(view.turn).then(()=>{if (mine!==recorder) mine.cancel()})
+      .catch(()=>{if (mine===recorder) send('mic_error')})
+  }
+  if (view.effect==='finish' && recorder) {
+    const mine=recorder
+    mine.finish().then(take=>{
+      if (mine!==recorder) return
+      if (!take) {send('discard');return}
+      recording=take
+      send('recorded',take.turnId)
+    }).catch(()=>{if (mine===recorder) send('mic_error')})
+  }
+  if (view.effect==='upload' && recording && view.turn===recording.turnId) {
+    const form = new FormData()
+    form.append('turn_id',view.turn)
+    form.append('mime_type',recording.mimeType)
+    form.append('audio',recording.blob,'recording')
+    releaseMic()
+    return form
+  }
+}
 
 function send(kind, value = '', data = {}) {
   const bytes = enc.encode(JSON.stringify({kind, value, data, uuid:crypto.randomUUID(), now:Math.floor(Date.now()/1000)}))
@@ -20,6 +69,8 @@ function send(kind, value = '', data = {}) {
   const view = JSON.parse(dec.decode(new Uint8Array(wasm.memory.buffer,Number(out & 0xffffffffn),Number(out >> 32n))))
   if ('root' in view.html) {
     session++
+    releaseMic()
+    player.stop()
     unload()
     rendered.clear()
     $('root').innerHTML = view.html.root
@@ -30,6 +81,10 @@ function send(kind, value = '', data = {}) {
     const el = $(id)
     rendered.set(id,html)
     el.innerHTML = html
+    if (id==='notice') {
+      clearTimeout(toast)
+      toast=setTimeout(()=>{el.textContent='';rendered.delete(id)},6500)
+    }
     el.querySelectorAll('[data-time],[data-iso],[data-date]').forEach(node=>{
       const {time,iso,date}=node.dataset
       const stamp = iso ? new Date(iso) : new Date(Number(date || time)*1000)
@@ -51,7 +106,8 @@ function send(kind, value = '', data = {}) {
   if (view.playing && !tick) tick = setInterval(()=>send('tick'),70)
   if (!view.playing && tick) {clearInterval(tick); tick = undefined}
   for (const path of view.reads) transport(path)
-  if (view.post) transport(view.post,view.body,kind)
+  const payload=media(view)
+  if (view.post) transport(view.post,payload || view.body,kind)
 }
 
 async function transport(path, body, form) {
@@ -62,7 +118,7 @@ async function transport(path, body, form) {
   let data
   try {
     const response = await fetch(path, {cache:'no-store',signal:AbortSignal.timeout(55000),
-      ...(body ? {method:'POST',headers:{'Content-Type':'application/json'},body} : {})})
+      ...(body ? {method:'POST',headers:body instanceof FormData ? {} : {'Content-Type':'application/json'},body} : {})})
     if (version!==session) return
     if (response.status===401 && path!=='/api/auth/pair') {send('revoked');return}
     if (!response.ok) throw Error(String(response.status))
@@ -76,7 +132,7 @@ async function transport(path, body, form) {
   if (form && data.status !== 'error') {
     for (const el of document.forms) if (el.dataset.form === form) el.reset()
   }
-  send(path,'',data)
+  if (!path.endsWith('/stop')) send(path,'',data)
 }
 
 function unload() {
