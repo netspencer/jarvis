@@ -165,8 +165,13 @@ def save_route(path, tracking):
         return
     history = path.with_name("ecovacs-history.json")
     routes = json.loads(history.read_text()) if history.exists() else []
-    if routes and routes[0]["revision"] == tracking.revision and routes[0]["points"] == tracking.points:
-        return
+    if routes and routes[0]["revision"] == tracking.revision:
+        previous = routes[0]["points"]
+        if previous == tracking.points:
+            return
+        # A mid-job dock for mop washing can split one continuous trace.
+        if len(previous) >= 20 and tracking.points[:len(previous)] == previous:
+            routes.pop(0)
     route = {"revision": tracking.revision, "saved_at": int(time.time()), "points": tracking.points}
     write_private(history, [route, *routes[:9]])
 
@@ -349,7 +354,7 @@ class RoomControl:
             if self.layout["revision"] != request["revision"]:
                 return "stale"
             state = await read_status(self.auth, [self.device], quiet=True)
-            if not state or state["state"] not in ("docked", "idle"):
+            if not state or state["state"] not in ("docked", "idle") or state.get("station") == "washing_mop":
                 return "busy"
             self.pending_until = time.monotonic() + 60
             command = CleanAreaV2(CleanMode.FREE_CLEAN, [room_id], cleanings=1)

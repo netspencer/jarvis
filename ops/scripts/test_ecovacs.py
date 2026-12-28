@@ -79,6 +79,12 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
             rows = json.loads(history.read_text())
             self.assertEqual([r["points"][1][0] for r in rows], list(range(11, 1, -1)))
             self.assertEqual(history.stat().st_mode & 0o777, 0o600)
+            track.points = [[i, 2, True] for i in range(35)]
+            script["save_route"](path, track)
+            track.points.append([35, 2, True])
+            script["save_route"](path, track)
+            rows = json.loads(history.read_text())
+            self.assertEqual([len(row["points"]) for row in rows[:2]], [36, 2])
 
     def test_map_uses_area_keys_not_room_order(self):
         plan = SimpleNamespace(info="test", maps=[SimpleNamespace(id="floor")],
@@ -110,6 +116,8 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
             status.return_value={"state": "cleaning"}
             self.assertEqual(await ctl.clean(selection), "busy")
             auth.post_authenticated.assert_not_called()
+            status.return_value={"state":"docked","station":"washing_mop"}
+            self.assertEqual(await ctl.clean(selection), "busy")
             status.return_value={"state": "docked"}
             self.assertEqual(await ctl.clean(selection), "accepted")
             self.assertTrue(ctl.refresh.is_set())
