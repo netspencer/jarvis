@@ -3,17 +3,15 @@ Package {
     entry: "server.main"
     ffi: Ffi {
         symbols: [
-            "CC_MD5", "CC_SHA256", "CFRelease", "EVP_CIPHER_CTX_ctrl", "EVP_CIPHER_CTX_free",
-            "EVP_CIPHER_CTX_new", "EVP_EncryptFinal_ex", "EVP_EncryptInit_ex", "EVP_EncryptUpdate",
+            "CC_MD5", "CC_SHA256", "EVP_CIPHER_CTX_ctrl", "EVP_CIPHER_CTX_free", "EVP_CIPHER_CTX_new",
+            "EVP_EncryptFinal_ex", "EVP_EncryptInit_ex", "EVP_EncryptUpdate",
             "EVP_PKEY_CTX_add1_hkdf_info", "EVP_PKEY_CTX_free", "EVP_PKEY_CTX_new",
             "EVP_PKEY_CTX_new_from_name", "EVP_PKEY_CTX_new_id", "EVP_PKEY_CTX_set1_hkdf_key",
             "EVP_PKEY_CTX_set_group_name", "EVP_PKEY_CTX_set_hkdf_md", "EVP_PKEY_CTX_set_rsa_padding",
             "EVP_PKEY_derive", "EVP_PKEY_derive_init", "EVP_PKEY_derive_set_peer", "EVP_PKEY_encrypt",
             "EVP_PKEY_encrypt_init", "EVP_PKEY_free", "EVP_PKEY_generate",
             "EVP_PKEY_get_octet_string_param", "EVP_PKEY_is_a", "EVP_PKEY_keygen_init", "EVP_aes_256_gcm",
-            "EVP_sha256", "OPENSSL_cleanse", "SecKeychainAddGenericPassword",
-            "SecKeychainFindGenericPassword", "SecKeychainItemDelete", "SecKeychainItemFreeContent",
-            "SecKeychainItemModifyAttributesAndData", "ZSTD_decompress", "arc4random_buf", "close",
+            "EVP_sha256", "OPENSSL_cleanse", "ZSTD_decompress", "arc4random_buf", "close",
             "curl_easy_cleanup", "curl_easy_getinfo", "curl_easy_init", "curl_easy_perform",
             "curl_easy_setopt", "curl_slist_append", "curl_slist_free_all", "d2i_PUBKEY", "fread",
             "jarvis_address", "jarvis_writer", "lzma_alone_decoder", "lzma_code", "lzma_end", "memcpy",
@@ -26,10 +24,10 @@ Package {
         macos: Link {
             libs: ["sqlite3","curl","lzma","zstd","crypto"]
             ld_flags: ["-L/opt/homebrew/lib"]
-            frameworks: ["Security","CoreFoundation"]
         }
     }
     deps: [
+        Dep { name: "keychain", source: .Path { path: "../pkg/keychain" }, allow_ffi: true }
         Dep { name: "smarthome", source: .Path { path: "../pkg/smarthome" } }
         Dep { name: "ecovacs", source: .Path { path: "../pkg/ecovacs" } }
         Dep { name: "homeassistant", source: .Path { path: "../pkg/homeassistant" } }

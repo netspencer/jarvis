@@ -9,7 +9,7 @@ cp -R examples pkg "$tmp/"
 cd "$tmp"
 cat > workspace.blood <<'EOF'
 Workspace {
-    members: ["pkg/smarthome","pkg/houseprotocol","pkg/ecovacs","pkg/homeassistant","examples/house","examples/appledemo","pkg/objc","pkg/foundation","pkg/eventkit","pkg/homekit","pkg/appleui"]
+    members: ["pkg/smarthome","pkg/houseprotocol","pkg/ecovacs","pkg/homeassistant","examples/house","examples/appledemo","pkg/objc","pkg/foundation","pkg/eventkit","pkg/homekit","pkg/appleui","pkg/keychain"]
     toolchain: "0.0.25"
 }
 EOF

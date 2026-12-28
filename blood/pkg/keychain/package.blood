@@ -1,0 +1,11 @@
+Package {
+    name: "keychain"
+    ffi: Ffi {
+        symbols: [
+            "CFRelease", "SecKeychainAddGenericPassword", "SecKeychainFindGenericPassword",
+            "SecKeychainItemDelete", "SecKeychainItemFreeContent",
+            "SecKeychainItemModifyAttributesAndData", "memcpy"
+        ]
+        macos: Link { frameworks: ["Security","CoreFoundation"] }
+    }
+}

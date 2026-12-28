@@ -63,7 +63,7 @@ priv fn make_slots() -> u64 {
     std.hot.box_new(move slots)
 }
 
-priv layer System.Live: System needs {SQLite,Native,Vendor,Transport,Codec} {
+priv layer System.Live: System needs {SQLite,Native,Vendor,Transport,Codec,keychain.Security} {
     let db:u64=make_db()
     let cache_id:u64=make_slots()
     defer release_conn(db)
@@ -129,8 +129,17 @@ priv layer System.Live: System needs {SQLite,Native,Vendor,Transport,Codec} {
         value
     }
     fn legacy_md5(s:[u8]) -> str { hash_bytes(s,true) }
-    fn account() -> str { account_read() }
-    fn save_account(data:[u8]) -> i32 { account_write(data) }
+    fn account() -> str {
+        let (rc,raw)=keychain.read("Jarvis Ecovacs","US")
+        if rc!=0 { return "" }
+        let value=std.text.from_utf8_lossy(raw)
+        raw.truncate_zeroize(0)
+        value
+    }
+    fn save_account(data:[u8]) -> i32 {
+        if data.is_empty() { return keychain.remove("Jarvis Ecovacs","US") }
+        keychain.save("Jarvis Ecovacs","US",data)
+    }
     fn prompt(which:u32) -> str { prompt_user(which) }
     fn seal(der:[u8],value:[u8]) -> Vec<u8> { envelope(der,value) }
     fn fetch(url:str,headers:str,body:[u8]) -> Reply { send_request(url,headers,body) }
@@ -140,7 +149,7 @@ priv layer System.Live: System needs {SQLite,Native,Vendor,Transport,Codec} {
     }
 }
 
-priv bundle Platform = { SQLite,Native,Vendor,Transport,Codec,System.Live }
+priv bundle Platform = { SQLite,Native,Vendor,Transport,Codec,keychain.Security,System.Live }
 
 priv fn uuid() -> str needs {System} { System.uuid() }
 priv fn secret() -> str needs {System} { System.token() }

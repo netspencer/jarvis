@@ -1,5 +1,5 @@
 Workspace {
-    members: ["pkg/smarthome","pkg/houseprotocol","pkg/ecovacs","pkg/homeassistant","examples/house","examples/appledemo","core","browser","server","apple","pkg/objc","pkg/foundation","pkg/eventkit","pkg/homekit","pkg/appleui"]
+    members: ["pkg/smarthome","pkg/houseprotocol","pkg/ecovacs","pkg/homeassistant","examples/house","examples/appledemo","core","browser","server","apple","pkg/objc","pkg/foundation","pkg/eventkit","pkg/homekit","pkg/appleui","pkg/keychain"]
     toolchain: "0.0.25"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

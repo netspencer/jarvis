@@ -1,0 +1,70 @@
+namespace keychain
+
+// macOS generic passwords. Service and account use explicit UTF-8 byte
+// counts. Security owns the returned memory until FreeContent.
+pub extern service Security {
+    fn read_item(chain:u64,n:u32,@ptr name:[u8],m:u32,@ptr user:[u8],mut len:u32,mut data:u64,item:u64) -> i32 = "SecKeychainFindGenericPassword"
+    fn find_item(chain:u64,n:u32,@ptr name:[u8],m:u32,@ptr user:[u8],len:u64,data:u64,mut item:u64) -> i32 = "SecKeychainFindGenericPassword"
+    fn free_item(attrs:u64,data:u64) -> i32 = "SecKeychainItemFreeContent"
+    fn add(chain:u64,n:u32,@ptr name:[u8],m:u32,@ptr user:[u8],len:u32,@ptr data:[u8],item:u64) -> i32 = "SecKeychainAddGenericPassword"
+    fn update(item:u64,attrs:u64,len:u32,@ptr data:[u8]) -> i32 = "SecKeychainItemModifyAttributesAndData"
+    fn delete(item:u64) -> i32 = "SecKeychainItemDelete"
+    fn release(item:u64) = "CFRelease"
+    fn copy(@ptr mut out:[u8],src:u64,n:u64) -> u64 = "memcpy"
+}
+
+priv fn valid(name:str,user:str) -> bool {
+    !name.is_empty() && !user.is_empty() && name.len()<=4294967295 && user.len()<=4294967295
+}
+
+// Return OSStatus and caller-owned bytes. Wipe the bytes after use.
+pub fn read(name:str,user:str) -> (i32,Vec<u8>) needs {Security} {
+    if !valid(name,user) { return (-50,[]) }
+    let n=0u32
+    let data=0u64
+    let rc=Security.read_item(0,name.len().to_u32(),name,user.len().to_u32(),user,mut n,mut data,0)
+    if rc!=0 { return (rc,[]) }
+    defer Security.free_item(0,data)
+    if n>33554432 || (n>0 && data==0) { return (-50,[]) }
+    let out:Vec<u8>=[]
+    if n>0 {
+        out.resize_u8(n.to_u64(),0)
+        let _=Security.copy(mut out,data,n.to_u64())
+    }
+    (0,move out)
+}
+
+priv fn find(name:str,user:str,mut item:u64) -> i32 needs {Security} {
+    if !valid(name,user) { return -50 }
+    Security.find_item(0,name.len().to_u32(),name,user.len().to_u32(),user,0,0,mut item)
+}
+
+pub fn save(name:str,user:str,data:[u8]) -> i32 needs {Security} {
+    if data.is_empty() || data.len()>33554432 { return -50 }
+    let item=0u64
+    let rc=find(name,user,mut item)
+    let n=data.len().to_u32()
+    if rc== -25300 {
+        return Security.add(0,name.len().to_u32(),name,user.len().to_u32(),user,n,data,0)
+    }
+    if rc!=0 { return rc }
+    defer Security.release(item)
+    Security.update(item,0,n,data)
+}
+
+pub fn remove(name:str,user:str) -> i32 needs {Security} {
+    let item=0u64
+    let rc=find(name,user,mut item)
+    if rc!=0 { return rc }
+    defer Security.release(item)
+    Security.delete(item)
+}
+
+test "invalid identifiers and empty writes fail before accessing Keychain" {
+    provide {Security} {
+        let (rc,bytes)=read("","test")
+        assert rc== -50 && bytes.is_empty()
+        assert save("demo","test",[])== -50
+        assert remove("demo","")== -50
+    }
+}

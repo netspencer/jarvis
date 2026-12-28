@@ -2,6 +2,7 @@ Package {
     name: "appledemo"
     entry: "appledemo.main"
     deps: [
+        Dep { name: "keychain", source: .Path { path: "../../pkg/keychain" }, allow_ffi: true }
         Dep { name: "foundation", source: .Path { path: "../../pkg/foundation" }, allow_ffi: true }
         Dep { name: "eventkit", source: .Path { path: "../../pkg/eventkit" }, allow_ffi: true }
         Dep { name: "homekit", source: .Path { path: "../../pkg/homekit" }, allow_ffi: true }

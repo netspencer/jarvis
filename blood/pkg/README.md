@@ -17,10 +17,11 @@ The adapters describe the tested subset of the protocols. Package interfaces are
 
 ## Native Apple packages
 
-These packages use Blood's Objective-C interop. Copy the directories you need together with their dependencies, then declare explicit path dependencies and `allow_ffi: true` as in the [standalone example](../examples/appledemo/package.blood). The example builds without the server, browser, app code, Xcode project or household configuration.
+These packages use Blood's Objective-C and native interop. Copy the directories you need together with their dependencies, then declare explicit path dependencies and `allow_ffi: true` as in the [standalone example](../examples/appledemo/package.blood). The example builds without the server, browser, app code, Xcode project or household configuration.
 
 | Package | Exports | Dependencies |
 | --- | --- | --- |
+| keychain | macOS generic passwords via `read`, `save` and `remove` | Security and CoreFoundation |
 | objc | Linear one-shot callback handle for the compiler's block ABI | Standard library |
 | foundation | Object handles, string and date conversions, collections and autorelease pools | objc |
 | eventkit | Event store, authorization, calendar discovery and event queries | foundation, objc |
@@ -28,3 +29,5 @@ These packages use Blood's Objective-C interop. Copy the directories you need to
 | appleui | AppKit and UIKit window, control and delegate operations | foundation |
 
 These are low-level bindings. Keep borrowed objects inside their autorelease pool, retain objects that must outlive a callback and balance block creation with release. UI must run on the main thread. Only call selectors applicable to the loaded framework and the receiver. The caller owns signing, permission prompts, callback registration and data policy. For HomeKit, link the framework in a signed Mac Catalyst app. See the [Blood apps](../apple) for working examples.
+
+For Keychain, provide `keychain.Security` at the application root. All operations report an OSStatus. Check for success (zero) before using the byte vector returned by `read`, then call `truncate_zeroize(0)` on it. Identifiers and values must be nonempty. Use `remove` for deletion. The bindings preserve the existing macOS generic password API and have no Jarvis-specific service or account names.

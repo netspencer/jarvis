@@ -28,7 +28,7 @@ Compare the reported bolt position with the Home app. Press the bell and check t
 
 ## Boundaries and failure modes
 
-The [Blood Apple package](../blood/apple) declares framework selectors with `@objc`, creates native completion handlers with `@objc_block` and registers delegate callbacks with `@c_fn`. AppKit hosts Calendar and UIKit hosts Home on Apple Silicon. The [Catalyst build](../apple/home.sh) stages the UIKit entry point separately so macOS tests never link UIKit. Xcode bundles and signs the app. The application code is Blood throughout, with no Swift, Objective-C or C wrapper source. The rest of Jarvis still uses its existing native libraries and browser host.
+The [reusable Apple packages](../blood/pkg#native-apple-packages) declare framework selectors with `@objc`, create native completion handlers with `@objc_block` and support [app delegates](../blood/apple) with `@c_fn`. AppKit hosts Calendar and UIKit hosts Home on Apple Silicon. The [Catalyst build](../apple/home.sh) stages the UIKit entry point separately so macOS tests never link UIKit. Xcode bundles and signs the app. The application code is Blood throughout, with no Swift, Objective-C or C wrapper source. The rest of Jarvis still uses its existing native libraries and browser host.
 
 The separate bundles keep Apple's permission prompts and app identities away from the headless service. Each app uses Blood HTTP to publish to the Mac's loopback controller on port 8797. Publisher keys live in memory and redirects are disabled. Use a code only with the matching app on your own Mac. A person with a valid code can publish false readings for that feed.
 

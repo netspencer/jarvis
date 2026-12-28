@@ -2,7 +2,10 @@ namespace appledemo
 
 // No grant requests or household data. Demonstrate a downstream macOS consumer.
 pub fn main() needs {std.sys.Stdio} {
-    provide {foundation.Kit,eventkit.Events} {
+    provide {foundation.Kit,eventkit.Events,keychain.Security} {
+        // Empty identifiers are rejected locally without opening the Keychain.
+        let (rc,bytes)=keychain.read("","test")
+        assert rc== -50 && bytes.is_empty()
         let pool=foundation.Kit.pool()
         defer foundation.Kit.drain(pool)
         let _=eventkit.Events.auth(eventkit.Events.store(),0)
