@@ -4,11 +4,8 @@ import { labelPoint } from '../web/src/labelPoint'
 import { VoiceRecorder, AudioPlaybackManager } from '../web/src/voice'
 
 const $ = id => document.getElementById(id)
-const enc = new TextEncoder(), dec = new TextDecoder()
-const {instance} = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
-const wasm = instance.exports
-wasm.__wasm_call_ctors()
-const handle = wasm.jarvis_open()
+import { openSession } from './bridge'
+const dispatch = await openSession('/app.wasm', 'jarvis_open')
 let tick, session = 0
 const pending = new Set(), rendered = new Map()
 let scene, loading, revision, projection, mode, bounds
@@ -62,11 +59,7 @@ function media(view) {
 }
 
 function send(kind, value = '', data = {}) {
-  const bytes = enc.encode(JSON.stringify({kind, value, data, uuid:crypto.randomUUID(), now:Math.floor(Date.now()/1000)}))
-  const input = wasm.jarvis_input(handle,bytes.length)
-  new Uint8Array(wasm.memory.buffer,Number(input & 0xffffffffn),bytes.length).set(bytes)
-  const out = wasm.jarvis_dispatch(handle)
-  const view = JSON.parse(dec.decode(new Uint8Array(wasm.memory.buffer,Number(out & 0xffffffffn),Number(out >> 32n))))
+  const view = dispatch(kind, value, data)
   if ('root' in view.html) {
     session++
     releaseMic()

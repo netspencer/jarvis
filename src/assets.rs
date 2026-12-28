@@ -25,7 +25,7 @@ fn serve_asset_path(path: &str) -> Response<Body> {
             let mut builder = Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, mime.as_ref());
-            if path == "index.html" {
+            if path == "index.html" || path.starts_with("assets/jarvis-tv.") {
                 builder =
                     builder.header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             } else {

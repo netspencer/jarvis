@@ -13,6 +13,8 @@ pub fn bytes(p: std.ffi.Ptr<u8>, n: std.ffi.CSize) -> u64 {
 
 priv struct Session {
     app: core.App
+    tv: core.Screen = core.Screen {}
+    display: bool = false
     input: Vec<u8>
     output: Vec<u8>
 }
@@ -35,9 +37,14 @@ pub fn input(id: u64, size: u32) -> u64 needs { Span } {
 pub fn dispatch(id: u64) -> u64 needs { Span } {
     let .Some(slot) = std.hot.try_box_take<Session>(id) else { return 0 }
     let event = std.json.decode_bytes<core.Event>(slot.input.view_of()) ?? core.Event { kind: "invalid" }
-    let frame = core.update(mut slot.app, move event)
+    let frame = if slot.display { core.screen_update(mut slot.tv, event) } else { core.update(mut slot.app, move event) }
     slot.output = std.bytes.of_str(std.json.encode(frame))
     let address = Span.pack(slot.output.view_of())
     std.hot.box_put(id, move slot)
     address
+}
+
+@export("jarvis_display")
+pub fn display() -> u64 {
+    std.hot.box_new(Session { app: core.App {}, display: true, input: [], output: [] })
 }

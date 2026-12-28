@@ -20,6 +20,10 @@ pub struct Frame {
     pub mode: str = ""
     pub playing: bool = false
     pub effect: str = ""
+    pub socket: str = ""
+    pub deadline: u64 = 0
+    pub idle: u64 = 0
+    pub expires: str = ""
     pub turn: str = ""
 }
 
