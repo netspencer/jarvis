@@ -1,1 +1,43 @@
 namespace browser
+
+// The host only copies UTF-8 across a packed pointer/length ABI. Like Blood
+// Watch, the slice shim is resolved inside the module, with no host imports.
+priv shareable extern service Span {
+    fn pack(data: [u8]) -> u64 = "jarvis_bytes"
+}
+
+@export("jarvis_bytes")
+pub fn bytes(p: std.ffi.Ptr<u8>, n: std.ffi.CSize) -> u64 {
+    (n.to_u64() << 32) | (p.raw() & 0xffff_ffff)
+}
+
+priv struct Session {
+    app: core.App
+    input: Vec<u8>
+    output: Vec<u8>
+}
+
+@export("jarvis_open")
+pub fn open() -> u64 {
+    std.hot.box_new(Session { app: core.App {}, input: [], output: [] })
+}
+
+@export("jarvis_input")
+pub fn input(id: u64, size: u32) -> u64 needs { Span } {
+    let .Some(slot) = std.hot.try_box_take<Session>(id) else { return 0 }
+    slot.input.resize_u8(size.to_u64(), 0)
+    let address = Span.pack(slot.input.view_of())
+    std.hot.box_put(id, move slot)
+    address
+}
+
+@export("jarvis_dispatch")
+pub fn dispatch(id: u64) -> u64 needs { Span } {
+    let .Some(slot) = std.hot.try_box_take<Session>(id) else { return 0 }
+    let event = std.json.decode_bytes<core.Event>(slot.input.view_of()) ?? core.Event { kind: "invalid" }
+    let frame = core.update(mut slot.app, move event)
+    slot.output = std.bytes.of_str(std.json.encode(frame))
+    let address = Span.pack(slot.output.view_of())
+    std.hot.box_put(id, move slot)
+    address
+}

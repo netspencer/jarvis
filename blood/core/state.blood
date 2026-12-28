@@ -1,0 +1,72 @@
+namespace core
+
+@derive(std.Json)
+pub struct Event {
+    pub kind: str
+    pub value: str = ""
+    pub data: std.json.Value = .Null
+    pub now: u64 = 0
+    pub uuid: str = ""
+}
+
+@derive(std.Json)
+pub struct Frame {
+    pub html: Map<str,str> = Map.new()
+    pub reads: Vec<str> = []
+    pub post: str = ""
+    pub body: str = ""
+    pub scene: str = ""
+    pub bounds: str = ""
+    pub mode: str = ""
+    pub playing: bool = false
+    pub effect: str = ""
+}
+
+pub struct App {
+    pub paired: bool = false
+    pub vacuum: bool = false
+    pub hub: bool = false
+    pub layout: std.json.Value = .Null
+    pub aliases: std.json.Value = .Null
+    pub status: std.json.Value = .Null
+    pub snapshot: std.json.Value = .Null
+    pub history: std.json.Value = .Null
+    pub selected: str = ""
+    pub flat: bool = false
+    pub trail: bool = true
+    pub replay: bool = false
+    pub playing: bool = false
+    pub frame: u64 = 0
+    pub speed: u64 = 1
+    pub waiting: u64 = 0
+    pub busy: bool = false
+    pub active: bool = false
+    pub archive: str = ""
+    pub saved: std.json.Value = .Null
+    pub scene: str = ""
+    pub undo: std.json.Value = .Null
+    pub live: std.json.Value = .Null
+    pub dock: std.json.Value = .Null
+    pub robot: std.json.Value = .Null
+    pub revision: str = ""
+}
+
+pub fn latest(mut a: App) {
+    a.replay = false
+    a.playing = false
+    a.frame = 0
+    a.archive = ""
+    a.saved = .Null
+    a.selected = ""
+}
+
+pub fn point_count(a: App) -> u64 {
+    if a.archive.is_empty() { a.live.len() } else { a.saved.len() }
+}
+
+pub fn update(mut a: App, move e: Event) -> Frame {
+    let f = Frame {}
+    transition(mut a, e, mut f)
+    f.playing = a.playing
+    f
+}

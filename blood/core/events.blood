@@ -1,0 +1,214 @@
+namespace core
+
+priv fn refresh(a: App, mut f: Frame) {
+    f.reads.push("/api/snapshot")
+    if a.vacuum {
+        if !a.hub {
+            f.reads.push("/api/vacuum/rooms")
+            f.reads.push("/api/vacuum/history")
+        }
+        f.reads.push("/api/vacuum")
+    }
+}
+
+priv fn readings(mut a: App, e: Event, mut f: Frame) {
+    let was_active = a.active
+    a.status = e.data.clone()
+    let state = text(a.status,"state")
+    a.active = state == "cleaning" || state == "paused" || state == "returning"
+    if a.active || a.waiting <= e.now { a.waiting = 0 }
+    if a.active { a.selected = "" }
+    if !a.hub && a.active != was_active {
+        f.reads.push("/api/vacuum/history")
+        f.reads.push("/api/vacuum/rooms")
+    }
+    let tracking = field(a.status,"tracking")
+    if !a.revision.is_empty() && text(tracking,"revision") == a.revision {
+        a.robot = field(tracking,"robot")
+        a.dock = field(tracking,"dock")
+        a.live = field(tracking,"points")
+    } else {
+        a.robot = .Null
+        a.dock = .Null
+        a.live = .Null
+        if tracking.is_object() && !a.hub { f.reads.push("/api/vacuum/rooms") }
+    }
+    if a.replay && a.archive.is_empty() && a.frame >= a.live.len() { latest(mut a) }
+}
+
+priv fn request(mut a: App, e: Event, mut f: Frame) {
+    if a.busy || e.uuid.is_empty() { return }
+    let args = "{}"
+    let op = ""
+    let value = std.json.encode(e.value)
+    let id = std.json.encode(e.uuid)
+    match e.kind {
+        "clean" => {
+            if a.replay || a.waiting > 0 || a.hub || !can_start(a.layout,a.status,a.revision,a.selected) { return }
+            args = "{\"room_id\":${a.selected},\"revision\":${std.json.encode(a.revision)}}"
+            op = "vacuum.clean_room"
+            a.waiting = e.now + 60
+            a.selected = ""
+        }
+        "hub" => {
+            if !a.hub || !(e.value == "dock" || e.value == "start" || e.value == "pause") { return }
+            op = "vacuum.command"
+            args = "{\"action\":$value}"
+        }
+        "ask" => {
+            f.post = "/api/turns"
+            f.body = "{\"turn_id\":$id,\"text\":${std.json.encode(text(e.data,"text"))}}"
+        }
+        "add" => {
+            op = "groceries.add"
+            let name = std.json.encode(text(e.data,"name").trim())
+            let qty = text(e.data,"quantity").trim()
+            args = if qty.is_empty() { "{\"name\":$name}" } else { "{\"name\":$name,\"quantity\":${std.json.encode(qty)}}" }
+        }
+        "check" => {
+            op = "groceries.set_checked"
+            args = "{\"id\":$value,\"checked\":true}"
+        }
+        "uncheck" => {
+            op = "groceries.set_checked"
+            args = "{\"id\":$value,\"checked\":false}"
+        }
+        "undo" => {
+            if !a.undo.is_object() { return }
+            op = "groceries.undo"
+            args = "{\"receipt_id\":${field(a.undo,"receipt_id").encode()},\"item_id\":${field(a.undo,"item_id").encode()},\"expected_updated_at\":${field(a.undo,"expected_updated_at").encode()}}"
+        }
+        "remind" => {
+            op = "reminders.create"
+            args = e.data.encode()
+        }
+        "ack" => {
+            op = "reminders.acknowledge"
+            args = "{\"id\":$value}"
+        }
+        "cancel" => {
+            op = "reminders.cancel"
+            args = "{\"id\":$value}"
+        }
+        "tv" => op = "display.show_groceries"
+        "dismiss" => op = "display.dismiss"
+        "scene" => {
+            op = "home.activate_scene"
+            args = "{\"scene_name\":$value}"
+        }
+        _ => return
+    }
+    if !op.is_empty() {
+        f.post = "/api/commands"
+        f.body = "{\"request_id\":$id,\"operation\":\"$op\",\"args\":$args}"
+    }
+    a.busy = true
+    f.html.insert("notice","Sending…")
+}
+
+pub fn transition(mut a: App, e: Event, mut f: Frame) {
+    if e.kind == "boot" || e.kind == "/api/auth/pair" {
+        f.reads.push("/api/auth/status")
+        return
+    }
+    if e.kind == "revoked" || e.kind == "/api/auth/logout" || e.kind == "/api/auth/status" {
+        let ok = e.kind == "/api/auth/status" && flag(e.data,"authenticated")
+        a = App { paired:ok, vacuum:flag(e.data,"vacuum_enabled"), hub:flag(e.data,"vacuum_control") }
+        f.html.insert("notice","")
+        f.html.insert("root",if ok { shell(a,text(e.data,"home_scene_name")) } else { pair_view() })
+        if ok { refresh(a,mut f) }
+        return
+    }
+    if e.kind == "fail" {
+        if e.value == "/api/vacuum" { readings(mut a,e,mut f)
+            header(a,mut f)
+            choices(a,mut f)
+            overlay(a,mut f)
+        } else if e.value != "/api/vacuum/rooms" && e.value != "/api/vacuum/history" {
+            if e.value == "/api/commands" || e.value == "/api/turns" { a.busy = false }
+            f.html.insert("notice",if e.value == "/api/auth/pair" { "Pairing failed. Check the code." } else { "No confirmation. Check Jarvis before retrying." })
+        }
+        return
+    }
+    if !a.paired {
+        if e.kind == "pair" { f.post = "/api/auth/pair"
+            f.body = e.data.encode() }
+        return
+    }
+    match e.kind {
+        "logout" => {
+            f.post = "/api/auth/logout"
+            f.body = "{}"
+            return
+        }
+        "poll" => {
+            if a.vacuum { f.reads.push("/api/vacuum") }
+            return
+        }
+        "sync" => {
+            f.reads.push("/api/snapshot")
+            if a.vacuum && !a.hub { f.reads.push("/api/vacuum/rooms") }
+            return
+        }
+        "/api/snapshot" => {
+            a.snapshot = e.data.clone()
+            household(a,mut f)
+            return
+        }
+        "/api/vacuum/rooms" => {
+            let rev = text(e.data,"revision")
+            if rev != a.revision {
+                latest(mut a)
+                a.aliases = .Null
+                a.revision = rev.clone()
+                a.robot = .Null
+                a.dock = .Null
+                a.live = .Null
+            }
+            a.layout = e.data.clone()
+        }
+        "/api/vacuum" => readings(mut a,e,mut f)
+        "/api/vacuum/history" => a.history = e.data.clone()
+        "/api/commands" => {
+            a.busy = false
+            let status = text(e.data,"status")
+            if text(e.data,"operation") == "vacuum.clean_room" && status != "accepted_unconfirmed_state" && status != "uncertain" { a.waiting = 0 }
+            f.html.insert("notice",esc(text(e.data,"message")))
+            a.undo = field(e.data,"undo_token")
+            f.html.insert("undo",if a.undo.is_object() { button("undo","","Undo","",true) } else { "" })
+            refresh(a,mut f)
+        }
+        "/api/turns" => {
+            a.busy = false
+            f.html.insert("answer",esc(text(e.data,"response_text")))
+            f.html.insert("notice","")
+            refresh(a,mut f)
+        }
+        "aliases" => a.aliases = e.data.clone()
+        "space" => a.flat = false
+        "plan" => a.flat = true
+        "fallback" => {
+            a.flat = true
+            f.html.insert("notice","3D unavailable. Showing the floor plan.")
+        }
+        "trail" => a.trail = !a.trail
+        "room" => {
+            if !a.replay && a.waiting == 0 && !a.busy && can_start(a.layout,a.status,a.revision,e.value) {
+                a.selected = e.value.clone()
+            }
+        }
+        "tick" => {
+            if a.playing { replay_event(mut a,e)
+                overlay(a,mut f) }
+            return
+        }
+        "play" | "history" | "seek" | "latest" | "speed" => replay_event(mut a,e)
+        _ => request(mut a,e,mut f)
+    }
+    if a.vacuum {
+        header(a,mut f)
+        choices(a,mut f)
+        if !a.hub { floor(a,mut f)
+            overlay(a,mut f) }
+    }
+}

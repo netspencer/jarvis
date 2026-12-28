@@ -1,0 +1,162 @@
+namespace core
+
+pub fn esc(s: str) -> str {
+    s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("'","&#39;").replace("\"","&quot;")
+}
+
+pub fn button(action: str, value: str, label: str, style: str, enabled: bool) -> str {
+    let dis = if enabled { "" } else { " disabled" }
+    "<button type='button' data-act='$action' data-value='${esc(value)}' class='$style'$dis>${esc(label)}</button>"
+}
+
+pub fn pair_view() -> str {
+    "<article class='pair'><small>JARVIS / LOCAL</small><h1>Pair this device</h1><form data-form='pair'><input name='code' aria-label='Pairing code' required type='password' autocomplete='one-time-code' placeholder='Pairing code'><button class='primary'>Pair device</button></form><p>Use a single-use code from the Jarvis household service.</p></article>"
+}
+
+pub fn shell(a: App, scene_name: str) -> str {
+    let page = "<header><strong>Jarvis</strong><small>HOME · BLOOD</small><button data-act='logout'>Sign out</button></header>"
+    if a.vacuum {
+        page.push("<article><div id='status'></div><div id='controls'></div><div id='stage' hidden><canvas></canvas><svg aria-label='Room map'><g id='plane'><g id='zones'></g><g id='route'></g><g id='labels'></g><g id='markers'></g></g></svg></div><div id='player'></div><div id='choices'></div></article>")
+    }
+    page.push("<article><small>ASSISTANT</small><h2>Ask Jarvis</h2><form data-form='ask'><input name='text' required aria-label='Ask Jarvis' placeholder='Type a request'><button class='primary'>Send</button></form><p id='answer'></p><div id='voice'></div></article>")
+    page.push("<article><small>SHARED</small><h2>Groceries</h2><form data-form='add'><input name='name' required aria-label='Grocery item' placeholder='Add an item'><input class='qty' name='quantity' aria-label='Quantity' placeholder='Qty'><button class='primary'>Add</button></form><div id='groceries'></div><div id='undo'></div></article>")
+    page.push("<article><h2>Reminders</h2><form data-form='remind'><input name='title' required aria-label='Reminder' placeholder='Reminder'><input type='datetime-local' aria-label='When' name='local_datetime' required><button class='primary'>Set reminder</button></form><div id='reminders'></div></article>")
+    page.push("<article><h2>Home</h2><div id='display'></div>")
+    if !scene_name.is_empty() { page.push(button("scene",scene_name,scene_name,"",true)) }
+    page.push("</article>")
+    page
+}
+
+pub fn household(a: App, mut f: Frame) {
+    let list = field(a.snapshot,"groceries")
+    let rows = ""
+    for i in 0..list.len() {
+        let item = list.at(i) ?? .Null
+        let done = flag(item,"checked")
+        let label = text(item,"name")
+        let quantity = text(item,"quantity")
+        let icon = if done { "✓" } else { "○" }
+        rows.push(button(if done { "uncheck" } else { "check" }, text(item,"id"), "$icon  $label  $quantity",
+            if done { "item done" } else { "item" }, true))
+    }
+    if rows.is_empty() { rows.push("<p>Your list is empty.</p>") }
+    f.html.insert("groceries",move rows)
+    let reminders = field(a.snapshot,"reminders")
+    let tasks = ""
+    for i in 0..reminders.len() {
+        let r = reminders.at(i) ?? .Null
+        let state = text(r,"state")
+        if state == "due" || state == "scheduled" {
+            let id = text(r,"id")
+            tasks.push("<div class='row'><div>${esc(text(r,"title"))}<p>${esc(text(r,"due_local_display"))}</p></div>")
+            if state == "due" { tasks.push(button("ack",id,"Done","primary",true)) }
+            tasks.push(button("cancel",id,"Cancel","",true))
+            tasks.push("</div>")
+        }
+    }
+    if tasks.is_empty() { tasks.push("<p>No upcoming reminders.</p>") }
+    f.html.insert("reminders",move tasks)
+    let display = field(a.snapshot,"display")
+    let label = esc(text(display,"label"))
+    let tv = "<p>Display · $label</p>"
+    tv.push(button("tv","","Show groceries","",text(display,"status") == "ready"))
+    tv.push(button("dismiss","","Dismiss","",text(display,"active_card") != "blank"))
+    f.html.insert("display",move tv)
+}
+
+pub fn room_name(a: App, room: std.json.Value) -> str {
+    let alias = text(a.aliases,field(room,"id").encode())
+    if alias.is_empty() { text(room,"name") } else { alias }
+}
+
+pub fn choices(a: App, mut f: Frame) {
+    let rooms = field(a.layout,"rooms")
+    let html = "<div class='rooms'>"
+    let selected = ""
+    let unlocked = ready(a.status) && !a.replay && !a.busy && a.waiting == 0
+    for i in 0..rooms.len() {
+        let r = rooms.at(i) ?? .Null
+        let id = field(r,"id").encode()
+        let name = room_name(a,r)
+        let chosen = a.selected == id
+        if chosen { selected = name.clone() }
+        html.push(button("room",id,"$id · $name",if chosen { "on" } else { "" },unlocked))
+    }
+    html.push("</div>")
+    let label = if a.replay { "Viewing replay" } else if a.waiting > 0 { "Waiting for vacuum" }
+        else if a.active { "Cleaning in progress" } else if selected.is_empty() { "Select a room" }
+        else { "Clean $selected" }
+    if !a.hub && rooms.len() > 0 {
+        html.push(button("clean","",label,"wide primary",unlocked && !selected.is_empty()))
+    }
+    if a.hub {
+        let state = text(a.status,"state")
+        let available = ready(a.status) || state == "paused" || state == "cleaning"
+        let cleaning = state == "cleaning"
+        html.push(button("hub",if cleaning { "pause" } else { "start" },
+            if cleaning { "Pause" } else if state == "paused" { "Resume" } else { "Clean whole home" },"primary",available && !a.busy))
+        html.push(button("hub","dock","Return to dock","",available && state != "docked" && !a.busy))
+    }
+    f.html.insert("choices",move html)
+}
+
+pub fn header(a: App, mut f: Frame) {
+    let state = text(a.status,"state")
+    let label = match state {
+        "docked" => "Docked"
+        "returning" => "Returning to dock"
+        "cleaning" => "Cleaning"
+        "paused" => "Paused"
+        "idle" => "Idle"
+        "error" => "Robot error"
+        _ => "Status unavailable"
+    }
+    let station = esc(text(a.status,"station").replace("_"," "))
+    let level = if field(a.status,"battery").is_number() { "${num(a.status,"battery")}% battery" } else { "" }
+    let timestamp = num(a.status,"observed_at")
+    let info = "<small>ECOVACS · T90S OMNI</small><div class='row'><h1>$label<span id='location'></span></h1><b>$level</b></div>"
+    if timestamp > 0 { info.push("<p>Station · $station &nbsp; Updated <time data-time='$timestamp'></time></p>") }
+    let request = field(a.layout,"last_request")
+    if request.is_object() {
+        let rooms = field(a.layout,"rooms")
+        for i in 0..rooms.len() {
+            let r = rooms.at(i) ?? .Null
+            if num(r,"id") == num(request,"room_id") {
+                info.push("<p>Last request · ${esc(room_name(a,r))} <time data-iso='${esc(text(request,"requested_at"))}'></time></p>")
+            }
+        }
+    }
+    f.html.insert("status",move info)
+}
+
+pub fn floor(a: App, mut f: Frame) {
+    let rev = text(a.layout,"revision")
+    if rev.is_empty() { return }
+    let zones = ""
+    let rooms = field(a.layout,"rooms")
+    for i in 0..rooms.len() {
+        let r = rooms.at(i) ?? .Null
+        let id = num(r,"id")
+        let style = if a.selected == "$id" { "chosen" } else { "" }
+        zones.push("<path class='$style' data-room='$id' data-name='${esc(room_name(a,r))}' d='${esc(text(r,"path"))}'/>")
+    }
+    f.html.insert("zones",move zones)
+    f.bounds = text(a.layout,"viewBox")
+    if flag(a.layout,"has_model") { f.scene = rev.clone() }
+    let space = !a.flat && !f.scene.is_empty()
+    f.mode = if space { "space" } else { "plan" }
+    let tabs = "<nav>"
+    if !f.scene.is_empty() {
+        tabs.push(button("space","","3D",if space { "on" } else { "" },true))
+        tabs.push(button("plan","","Flat map",if space { "" } else { "on" },true))
+    }
+    tabs.push(button("trail","","Trail",if a.trail { "on" } else { "" },true))
+    if space {
+        tabs.push("<span></span>")
+        tabs.push(button("zoom","0.8","−","",true))
+        tabs.push(button("zoom","1.25","+","",true))
+        tabs.push(button("reset","","Reset","",true))
+    }
+    tabs.push("</nav>")
+    f.html.insert("controls",move tabs)
+}
