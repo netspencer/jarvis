@@ -3,7 +3,12 @@ Package {
     entry: "server.main"
     ffi: Ffi {
         symbols: ["jv_*"]
-        macos: Link { c_sources: ["platform.c"], libs: ["sqlite3", "curl", "lzma"], frameworks: ["Security","CoreFoundation"] }
+        macos: Link {
+            c_sources: ["platform.c"]
+            libs: ["sqlite3","curl","lzma","zstd"]
+            ld_flags: ["-L/opt/homebrew/lib"]
+            frameworks: ["Security","CoreFoundation"]
+        }
     }
     deps: [
         Dep { name: "core", source: .Path { path: "../core" } }

@@ -122,7 +122,24 @@ priv layer Jarvis: http.App needs { std.sys.Fs, http.Client } {
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), Jarvis } {
+    provide { std.sys.Host, System, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), Jarvis } {
+        let mode = std.sys.Env.arg(0) ?? "serve"
+        if mode == "probe" { probe()?
+            return }
+        if mode != "serve" {
+            if System.open(database())!=1 || !setup() { std.sys.Stdio.write_out("Database unavailable.\n")?
+                return }
+            defer System.close()
+            let arg = std.sys.Env.arg(1) ?? ""
+            match mode {
+                "pair" | "display-code" => std.sys.Stdio.write_out("${issue(arg,mode=="display-code")}\n")?
+                "devices" => std.sys.Stdio.write_out(sql("SELECT json_group_array(json_object('id',id,'name',name,'role',role,'revoked',revoked_at)) FROM devices",[]))?
+                "revoke" => std.sys.Stdio.write_out("Revoked ${revoke(arg)}\n")?
+                "schedule" => schedule()
+                _ => std.sys.Stdio.write_out("Expected serve, probe, pair NAME, display-code NAME, devices, revoke ID or schedule.\n")?
+            }
+            return
+        }
         let addr = std.sys.SocketAddr.parse_ip("127.0.0.1", 8797)?
         let fd = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64 })?
         defer std.sys.Net.close_quiet(move fd)

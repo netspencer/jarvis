@@ -1,0 +1,144 @@
+namespace server
+
+priv struct Outcome {
+    status:str = "ok"
+    message:str = ""
+    undo:str = "null"
+}
+
+priv fn reject(reason:str) -> Outcome { Outcome {status:"error",message:reason.clone()} }
+priv fn changed() -> bool needs {System} { sql("SELECT changes()",[]) == "1" }
+priv fn bump() needs {System} { let _ = sql("UPDATE list_meta SET revision=revision+1 WHERE id=1",[]) }
+priv fn revision() -> str needs {System} { sql("SELECT revision FROM list_meta WHERE id=1",[]) }
+
+priv fn groceries(open_only:bool) -> str needs {System} {
+    sql("SELECT json_group_array(json_object('id',id,'name',name,'quantity',quantity,'checked',json(iif(checked,'true','false')),'updated_at',updated_at)) FROM (SELECT * FROM groceries WHERE deleted=0 AND (checked=0 OR ?='all') ORDER BY checked,created_at,id)",[if open_only {"open"} else {"all"}])
+}
+
+priv fn reminders() -> str needs {System} {
+    sql("SELECT json_group_array(json_object('id',id,'title',title,'state',state,'due_at_utc',due_at_utc,'due_local_display',strftime('%Y-%m-%d %H:%M',due_at_utc,'localtime'))) FROM (SELECT * FROM reminders WHERE state IN ('scheduled','due') ORDER BY due_at_utc)",[])
+}
+
+priv fn schedule() needs {System} {
+    let n = sql("UPDATE reminders SET state='due',due_marked_at=?1,updated_at=?1 WHERE state='scheduled' AND julianday(due_at_utc)<=julianday('now')",[now()])
+    if sql("SELECT changes()>0",[]) == "1" { bump() }
+}
+
+priv fn normalize(name:str) -> str {
+    let pieces = name.trim().split(" ")
+    let out = ""
+    for p in pieces {
+        if !p.is_empty() {
+            if !out.is_empty() { out.push(" ") }
+            out.push(std.text.ascii_lower_str(p))
+        }
+    }
+    out
+}
+
+priv fn grocery(op:str,args:std.json.Value,rid:str,who:str) -> Outcome needs {System} {
+    let id = core.text(args,"id")
+    let stamp = now()
+    let before = false
+    let action = "restore_checked"
+    let message = "List updated."
+    if op == "groceries.add" {
+        let name = core.text(args,"name").trim()
+        let qty = core.text(args,"quantity").trim()
+        if name.is_empty() || name.len()>120 || qty.len()>64 { return reject("Check the grocery name and quantity.") }
+        let normalized = normalize(name)
+        if !sql("SELECT id FROM groceries WHERE deleted=0 AND checked=0 AND normalized_name=? LIMIT 1",[normalized.clone()]).is_empty() {
+            return Outcome {status:"already_on_list",message:"$name is already on the list."}
+        }
+        id = uuid()
+        message = "Added $name to groceries."
+        action = "remove_added"
+        let _ = sql("INSERT INTO groceries(id,name,normalized_name,quantity,created_at,updated_at,last_receipt_id) VALUES(?1,?2,?3,nullif(?4,''),?5,?5,?6)",[id.clone(),name,normalized,qty,stamp.clone(),rid.clone()])
+    } else if op == "groceries.set_checked" {
+        let .Some(value) = core.field(args,"checked").as_bool() else { return reject("Check the item state.") }
+        before = !value
+        let _ = sql("UPDATE groceries SET checked=?1,updated_at=?2,last_receipt_id=?3 WHERE id=?4 AND deleted=0 AND checked<>CAST(?1 AS INTEGER)",[if value {"1"} else {"0"},stamp.clone(),rid.clone(),id.clone()])
+        if !changed() { return reject("Item missing or already updated.") }
+    } else if op == "groceries.undo" {
+        let prev = core.text(args,"receipt_id")
+        let old = parse(sql("SELECT receipt_json FROM operation_receipts WHERE receipt_id=? AND caller_device_id=?",[prev.clone(),who.clone()]))
+        let token = core.field(old,"undo_token")
+        let item = core.text(token,"item_id")
+        let version = core.text(token,"expected_updated_at")
+        if item.is_empty() || item != core.text(args,"item_id") || version != core.text(args,"expected_updated_at") { return reject("Undo unavailable.") }
+        let remove = core.text(token,"action") == "remove_added"
+        let _ = sql("UPDATE groceries SET deleted=?,checked=?,updated_at=?,last_receipt_id=? WHERE id=? AND last_receipt_id=? AND updated_at=? AND deleted=0",[if remove {"1"} else {"0"},if core.flag(token,"previous_checked") {"1"} else {"0"},stamp,rid.clone(),item,prev,version])
+        if !changed() { return reject("Item changed since that edit.") }
+        bump()
+        return Outcome {message:"Undone."}
+    } else { return reject("Unknown grocery command.") }
+    bump()
+    let undo = "{\"receipt_id\":${quote(rid)},\"item_id\":${quote(id)},\"expected_updated_at\":${quote(stamp)},\"action\":\"$action\",\"previous_checked\":$before}"
+    Outcome {message:move message,undo:move undo}
+}
+
+priv fn reminder(op:str,args:std.json.Value,who:str) -> Outcome needs {System,std.sys.Env} {
+    let stamp = now()
+    if op == "reminders.create" {
+        let title = core.text(args,"title").trim()
+        let local = core.text(args,"local_datetime")
+        if title.is_empty() || title.len()>180 || local.len()!=16 { return reject("Check the reminder and time.") }
+        let due = sql("WITH t AS (SELECT unixepoch(?1,'utc') AS u) SELECT strftime('%Y-%m-%dT%H:%M:%SZ',u,'unixepoch') FROM t WHERE u>unixepoch() AND strftime('%Y-%m-%dT%H:%M',u,'unixepoch','localtime')=?1 AND strftime('%Y-%m-%dT%H:%M',u+3600,'unixepoch','localtime')<>?1 AND strftime('%Y-%m-%dT%H:%M',u-3600,'unixepoch','localtime')<>?1",[local])
+        if due.is_empty() { return reject("Choose an unambiguous future local time.") }
+        let _ = sql("INSERT INTO reminders(id,title,normalized_title,due_at_utc,timezone,state,created_by,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'scheduled',?6,?7,?7)",[uuid(),title.clone(),normalize(title),due,env("TZ"),who.clone(),stamp])
+        bump()
+        return Outcome {message:"Reminder scheduled."}
+    }
+    let id = core.text(args,"id")
+    if op == "reminders.cancel" {
+        let _ = sql("UPDATE reminders SET state='canceled',canceled_at=?1,updated_at=?1 WHERE id=?2 AND state IN ('scheduled','due')",[stamp,id])
+    } else if op == "reminders.acknowledge" {
+        let _ = sql("UPDATE reminders SET state='acknowledged',acknowledged_at=?1,updated_at=?1 WHERE id=?2 AND state='due'",[stamp,id])
+    } else { return reject("Unknown reminder command.") }
+    if !changed() { return reject("Reminder already changed.") }
+    bump()
+    Outcome {message:"Reminder updated."}
+}
+
+priv fn receipt(who:str,key:str,op:str,hash:str,rid:str,r:Outcome) -> str needs {System} {
+    let rev = revision()
+    let body = "{\"request_id\":${quote(key)},\"receipt_id\":${quote(rid)},\"operation\":${quote(op)},\"status\":${quote(r.status)},\"message\":${quote(r.message)},\"revision\":$rev,\"undo_token\":${r.undo}}"
+    let _ = sql("INSERT INTO operation_receipts(receipt_id,caller_device_id,request_id,operation,payload_hash,status,message,revision,receipt_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",[rid.clone(),who.clone(),key.clone(),op.clone(),hash.clone(),r.status.clone(),r.message.clone(),rev,body.clone(),now()])
+    body
+}
+
+priv fn command(who:str,cmd:std.json.Value) -> str needs {System,std.sys.Env} {
+    let key = core.text(cmd,"request_id")
+    let op = core.text(cmd,"operation")
+    let args = core.field(cmd,"args")
+    if key.is_empty() || key.len()>100 || !args.is_object() || !begin() { return "" }
+    let hash = sha(cmd.encode())
+    let prior = sql("SELECT iif(payload_hash=?,receipt_json,'conflict') FROM operation_receipts WHERE caller_device_id=? AND request_id=?",[hash.clone(),who.clone(),key.clone()])
+    if !prior.is_empty() {
+        if !commit() { return "" }
+        return prior
+    }
+    let rid = uuid()
+    let r = if op.starts_with("groceries.") { grocery(op,args,rid,who) }
+        else if op.starts_with("reminders.") { reminder(op,args,who) }
+        else { reject("Command unavailable.") }
+    let body = receipt(who,key,op,hash,rid,r)
+    if commit() { body } else { "" }
+}
+
+test "receipts deduplicate retries and undo only the original edit" {
+    provide {System,std.sys.Host} {
+        assert System.open(":memory:") == 1
+        defer System.close()
+        assert setup()
+        let who = identify(redeem(issue("Test",false),false),false)
+        let add = parse(r#"{"operation":"groceries.add","request_id":"x","args":{"name":"Milk"}}"#)
+        let saved = command(who,add)
+        assert !saved.is_empty() && command(who,add)==saved && revision()=="1"
+        assert command(who,parse(r#"{"operation":"groceries.add","request_id":"x","args":{"name":"Tea"}}"#)) == "conflict"
+        let token = core.field(parse(saved),"undo_token").encode()
+        let undo = parse("{\"operation\":\"groceries.undo\",\"request_id\":\"y\",\"args\":$token}")
+        assert core.text(parse(command(who,undo)),"status") == "ok"
+        assert groceries(false) == "[]" && revision()=="2"
+    }
+}
