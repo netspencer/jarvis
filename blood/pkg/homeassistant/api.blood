@@ -1,0 +1,46 @@
+namespace homeassistant
+
+pub enum Action { Start, Pause, Dock, ActivateScene }
+
+pub struct Request {
+    pub path:str
+    pub body:str
+}
+
+pub fn valid(entity:str,domain:str) -> bool {
+    if !entity.starts_with("$domain.") || entity.len()<=domain.len()+1 || entity.len()>255 { return false }
+    for i in domain.len()+1..entity.len() {
+        let c=entity.byte(i)
+        if !(c>='a' && c<='z' || c>='0' && c<='9' || c=='_') { return false }
+    }
+    true
+}
+
+pub fn service(entity:str,action:Action) -> Option<Request> {
+    let (domain,name)=match action {
+        .Start => ("vacuum","start")
+        .Pause => ("vacuum","pause")
+        .Dock => ("vacuum","return_to_base")
+        .ActivateScene => ("scene","turn_on")
+    }
+    if !valid(entity,domain) { return .None }
+    .Some(Request {path:"/api/services/$domain/$name",body:"{\"entity_id\":${std.json.encode(entity)}}" })
+}
+
+pub fn vacuum(data:std.json.Value) -> smarthome.Vacuum {
+    let state=smarthome.text(data,"state")
+    let level=smarthome.field(smarthome.field(data,"attributes"),"battery_level")
+    smarthome.Vacuum {state:if state.is_empty() {"unavailable"} else {state},battery:smarthome.battery(level)}
+}
+
+test "actions have a single target in the correct domain" {
+    assert service("vacuum.bot,light.kitchen",.Start).is_none()
+    assert service("vacuum.",.Start).is_none()
+    assert service("scene.movie",.Pause).is_none()
+    let .Some(req)=service("vacuum.bot",.Dock) else { assert false
+        return }
+    assert req.path=="/api/services/vacuum/return_to_base"
+    assert req.body==r#"{"entity_id":"vacuum.bot"}"#
+    let state=vacuum(std.json.Value.parse(r#"{"state":"docked","attributes":{"battery_level":120}}"#)?)
+    assert state.state=="docked" && state.battery.is_none()
+}

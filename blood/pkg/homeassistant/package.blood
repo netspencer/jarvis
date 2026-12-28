@@ -1,0 +1,5 @@
+Package {
+    name: "homeassistant"
+    caps: []
+    deps: [Dep { name: "smarthome", source: .Path { path: "../smarthome" } }]
+}

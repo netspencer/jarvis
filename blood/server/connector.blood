@@ -1,0 +1,69 @@
+namespace server
+
+priv fn connector_mode() -> bool needs {std.sys.Env} {
+    (std.sys.Env.arg(0) ?? "")=="connector"
+}
+
+priv fn binding(host:str,issuer:str,sub:str,client:str) -> str needs {System} {
+    if !houseprotocol.domain(host) || !houseprotocol.domain(issuer) || sub.is_empty() || client.is_empty() { return "" }
+    let parts:Vec<str>=[host.clone(),issuer.clone(),sub.clone(),client.clone()]
+    "oauth:${sha(std.json.encode(parts))}"
+}
+
+priv fn oauth_principal(token:str) -> std.json.Value needs {System,std.sys.Env,std.sys.Fs} {
+    let host=setting("JARVIS_DOMAIN")
+    let issuer=setting("JARVIS_ISSUER")
+    if !houseprotocol.domain(host) || !houseprotocol.domain(issuer) || token.is_empty() || token.len()>8192 { return .Null }
+    let file=setting("JARVIS_INTROSPECTION_FILE")
+    if file.is_empty() { return .Null }
+    let basic=read_file(file).trim()
+    if basic.is_empty() || basic.contains("\n") || basic.contains("\r") { return .Null }
+    let claims=web("https://$issuer/introspect","Authorization: Basic $basic\nContent-Type: application/x-www-form-urlencoded","token=${escape(token)}&token_type_hint=access_token")
+    resolve_identity(host,issuer,claims,System.now())
+}
+
+priv fn resolve_identity(host:str,issuer:str,claims:std.json.Value,at:u64) -> std.json.Value needs {System} {
+    let digest=binding(host,issuer,core.text(claims,"sub"),core.text(claims,"client_id"))
+    if digest.is_empty() { return .Null }
+    let user=by_digest(digest)
+    let scope=houseprotocol.authorized(claims,host,issuer,core.text(user,"scope"),at)
+    if scope.is_empty() { return .Null }
+    parse("{\"id\":${quote(core.text(user,"id"))},\"scope\":${quote(scope)}}")
+}
+
+priv fn challenge() -> http.Response needs {std.sys.Env} {
+    let host=setting("JARVIS_DOMAIN")
+    let value=if connector_mode() && houseprotocol.domain(host) {
+        "Bearer resource_metadata=\"https://$host/.well-known/oauth-protected-resource/mcp\""
+    } else { "Bearer" }
+    http.Response.empty(401).with_header("WWW-Authenticate",value)
+}
+
+test "Poppy identities are bound to one client and stay revocable across MCP calls" {
+    provide {System,std.sys.Host} {
+        assert System.open(":memory:")==1
+        defer System.close()
+        assert setup()
+        let host="house.example"
+        let issuer="id.example"
+        let raw=r#"{"active":true,"sub":"owner","client_id":"muse","iss":"https://id.example","aud":"https://house.example/mcp","exp":90,"scope":"jarvis:control"}"#
+        let claims=parse(raw)
+        assert resolve_identity(host,issuer,claims,10).is_null()
+        let key=binding(host,issuer,"owner","muse")
+        assert register_agent("Muse","read",key)
+        assert !register_agent("Duplicate","control",key)
+        let user=resolve_identity(host,issuer,claims,10)
+        let id=core.text(user,"id")
+        assert !id.is_empty() && core.text(user,"scope")=="read"
+        assert resolve_identity(host,issuer,parse(raw.replace("muse","grok")),10).is_null()
+        assert resolve_identity(host,issuer,parse(raw.replace("owner","visitor")),10).is_null()
+        assert resolve_identity(host,issuer,parse(raw.replace("true","false")),10).is_null()
+        assert resolve_identity(host,issuer,parse(raw.replace("true","true,\"cnf\":{}")),10).is_null()
+        let call=r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"house.snapshot","arguments":{}}}"#
+        let reply=rpc(id,core.text(user,"scope"),"2025-11-25",call)?
+        assert reply.contains("structuredContent") && reply.contains("groceries")
+        assert revoke(id) && resolve_identity(host,issuer,claims,10).is_null()
+        assert register_agent("Relink","read",key)
+        assert core.text(resolve_identity(host,issuer,claims,10),"id")!=id
+    }
+}

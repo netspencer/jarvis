@@ -3,7 +3,7 @@
 This protocol verifies that a single dedicated Mac presentation window can be shared cleanly and privately to each of the household's two Apple TVs (**Receiver A** and **Receiver B**) one at a time via macOS Screen Mirroring (AirPlay), before expanding to daily household TV use.
 
 > **Core Privacy & Control Rule (KTD2 / R5):**
-> Jarvis controls only the local browser window at `http://127.0.0.1:8788/display`. A browser acknowledgement proves the card rendered in that Mac window, **not** that AirPlay is connected or which physical TV is showing it. Always confirm the visual Test Card on the intended TV before enabling a presentation session, and **keep the family display disabled if unrelated Mac desktop content could be exposed**.
+> Jarvis controls only the local browser window at `http://127.0.0.1:8798/`. A browser acknowledgement proves the card rendered in that Mac window, **not** that AirPlay is connected or which physical TV is showing it. Always confirm the visual Test Card on the intended TV before enabling a presentation session, and **keep the family display disabled if unrelated Mac desktop content could be exposed**.
 
 ---
 
@@ -16,7 +16,7 @@ Fill this table before starting Test 1. Give Receiver A and Receiver B distinct,
 | Verification Date & Tester | | |
 | Mac Model & Chip | | e.g., Mac mini (M2) |
 | macOS Version | | e.g., macOS 15.x |
-| Presentation Browser | | Dedicated window for `http://127.0.0.1:8788/display` |
+| Presentation Browser | | Dedicated window for `http://127.0.0.1:8798/` |
 | Receiver A Name (Distinct) | | Physical room: |
 | Receiver A Model & tvOS Version | | |
 | Receiver B Name (Distinct) | | Physical room: |
@@ -29,17 +29,16 @@ Fill this table before starting Test 1. Give Receiver A and Receiver B distinct,
 
 ## 2. Preparation: Opening the Built-in `/display` Test Card
 
-1. Ensure `jarvis serve` is running locally on the Mac (`curl -fsS http://127.0.0.1:8788/health` returns `{"status":"ok","role_surface":"display"}`).
-   - *Note:* If running U1 before the Rust binary is built, open a standalone browser window displaying a harmless local test page with a large **"A"** / **"B"** and a live ticking clock, then re-verify with `http://127.0.0.1:8788/display` once U3 is built.
+1. Ensure `blood/bin/jarvis display` is running locally on the Mac (`curl -fsS http://127.0.0.1:8798/health` returns `jarvis-blood`).
 2. Open a **separate, dedicated browser window** (no other tabs, bookmarks bar hidden, private/unrelated windows kept out of this window) and navigate to:
    ```text
-   http://127.0.0.1:8788/display
+   http://127.0.0.1:8798/
    ```
 3. If prompted to pair the display window, generate a single-use display code in Terminal on the Mac:
    ```bash
-   jarvis admin display-code --device-name "Mac Presentation Window" --db-path "$HOME/.local/share/jarvis/jarvis.sqlite"
+   (cd blood && bin/jarvis display-code "Mac Presentation Window")
    ```
-   Enter the code on `/display`. Confirm the window sits **blank** by default.
+   Enter the code in the display window. Confirm the window sits **blank** by default.
 4. Before starting AirPlay, open a second harmless dummy window on the Mac desktop (for example, Notes or Terminal with non-sensitive text) so you can confirm during the privacy check that **other Mac windows never appear on the TV**.
 
 ---

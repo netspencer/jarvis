@@ -1,0 +1,150 @@
+namespace core
+
+pub struct Screen {
+    pub session: str = ""
+    pub pending: str = ""
+    pub shown: bool = false
+    pub revision: u64 = 0
+    pub tested: bool = false
+}
+
+priv fn blank(mut s: Screen, mut f: Frame) {
+    s.shown = false
+    s.pending = ""
+    s.revision = 0
+    f.effect = "blank"
+    f.html.insert("root",button("setup","","Display settings","dim",true))
+}
+
+priv fn groceries_card(items: std.json.Value) -> str {
+    let rows = ""
+    for i in 0..items.len() {
+        let item = items.at(i) ?? .Null
+        if !flag(item,"checked") {
+            rows.push("<li>${esc(text(item,"name"))}<span>${esc(text(item,"quantity"))}</span></li>")
+        }
+    }
+    if rows.is_empty() { rows.push("<li>All caught up</li>") }
+    "<section><h1>Groceries</h1><ul>$rows</ul></section>"
+}
+
+priv fn incoming(mut s: Screen, msg: std.json.Value, mut f: Frame) {
+    let id = text(msg,"presentation_session_id")
+    let command = text(msg,"command_id")
+    let revision = num(msg,"revision")
+    match text(msg,"type") {
+        "display_state" => {
+            if s.session != text(msg,"session_id") || (s.shown && text(msg,"card") == "blank") {
+                blank(mut s,mut f)
+            }
+            s.session = text(msg,"session_id")
+            f.expires = text(msg,"session_expires_at")
+        }
+        "show_groceries" => {
+            if s.session.is_empty() || id != s.session || command.is_empty() || revision < s.revision { return }
+            s.pending = command.clone()
+            s.shown = true
+            s.revision = revision
+            f.html.insert("root",groceries_card(field(msg,"items")))
+            f.socket = "{\"type\":\"render_ack\",\"presentation_session_id\":${std.json.encode(id)},\"command_id\":${std.json.encode(command)},\"revision\":$revision}"
+            f.deadline = std.num.clamp(num(msg,"deadline_ms"),1,3000)
+            f.idle = std.num.clamp(num(msg,"idle_timeout_seconds"),1,120)
+        }
+        "ack_confirmed" => {
+            if id == s.session && command == s.pending && s.shown {
+                s.pending = ""
+                f.effect = "confirmed"
+            }
+        }
+        "update_groceries" => {
+            if !s.shown || id != s.session || revision < s.revision { return }
+            s.revision = revision
+            f.html.insert("root",groceries_card(field(msg,"items")))
+            f.idle = 120
+        }
+        "blank" => blank(mut s,mut f)
+        "revoked" => {
+            s = Screen {}
+            blank(mut s,mut f)
+            f.effect = "revoked"
+        }
+        _ => ()
+    }
+}
+
+pub fn screen_update(mut s: Screen, e: Event) -> Frame {
+    let f = Frame {}
+    match e.kind {
+        "boot" | "/api/display/auth" => f.reads.push("/api/display/auth/status")
+        "/api/display/auth/status" => {
+            if flag(e.data,"authenticated") {
+                blank(mut s,mut f)
+                f.effect = "connect"
+            } else {
+                f.html.insert("root","<section><h1>Pair display</h1><form><input type='password' required aria-label='Pairing code'><button>Pair</button></form></section>")
+            }
+        }
+        "pair" => {
+            f.post = "/api/display/auth"
+            f.body = "{\"code\":${std.json.encode(e.value)}}"
+        }
+        "setup" => {
+            s.tested = false
+            f.html.insert("root","<section><h1>Display</h1>${button("test","A","Test A","",true)}${button("test","B","Test B","",true)}${button("end","","End session","",true)}${button("hide","","Close","",true)}</section>")
+        }
+        "test" => {
+            f.post = "/api/display/session/test-card"
+            f.body = "{\"label\":${std.json.encode(e.value)}}"
+        }
+        "/api/display/session/test-card" => {
+            s.tested = true
+            f.html.insert("root","<section><h1>Display ${esc(text(e.data,"label"))}</h1><time></time>${button("enable","","Confirm · Enable for 15 minutes","",true)}${button("hide","","Close","",true)}</section>")
+        }
+        "enable" => {
+            if s.tested {
+                s.tested = false
+                f.post = "/api/display/session/enable"
+                f.body = r#"{"test_card_confirmed":true,"duration_seconds":900,"idle_timeout_seconds":120}"#
+            }
+        }
+        "/api/display/session/enable" => {
+            blank(mut s,mut f)
+            s.session = text(e.data,"session_id")
+            f.expires = text(e.data,"expires_at")
+        }
+        "end" => {
+            blank(mut s,mut f)
+            s.session = ""
+            f.post = "/api/display/session/end"
+            f.body = "{}"
+        }
+        "message" => incoming(mut s,e.data,mut f)
+        "hide" => blank(mut s,mut f)
+        "lost" => {
+            s = Screen {}
+            blank(mut s,mut f)
+        }
+        "timeout" => {
+            blank(mut s,mut f)
+            if e.value == "session_expired" { s.session = "" }
+            f.socket = "{\"type\":\"client_blanked\",\"reason\":${std.json.encode(e.value)}}"
+        }
+        _ => ()
+    }
+    f
+}
+
+test "a blanked display rejects delayed updates and foreign sessions" {
+    let s = Screen { session:"my-tv" }
+    let event = Event { kind:"message", data:std.json.Value.parse(r#"{"type":"show_groceries","command_id":"x","presentation_session_id":"other","revision":2}"#)? }
+    let _ = screen_update(mut s,event)
+    assert !s.shown
+    event.data = std.json.Value.parse(r#"{"type":"show_groceries","command_id":"x","presentation_session_id":"my-tv","revision":3,"items":[{"name":"juice","secret":"private"}]}"#)?
+    let frame = screen_update(mut s,event)
+    assert s.shown && frame.socket.contains("render_ack")
+    assert !std.json.encode(frame).contains("private")
+    let _ = screen_update(mut s,Event {kind:"timeout",value:"ack_timeout"})
+    event.data = std.json.Value.parse(r#"{"type":"update_groceries","presentation_session_id":"my-tv","revision":4}"#)?
+    let _ = screen_update(mut s,event)
+    assert !s.shown
+}

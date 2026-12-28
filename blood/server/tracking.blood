@@ -1,0 +1,59 @@
+namespace server
+
+priv fn trace_batch(mut route:ecovacs.Route,bot:Bot,angle:u64) needs {System} {
+    for _ in 0..12 {
+        let packet=observe(bot,.Trace(route.count))
+        let total=ecovacs.integer(core.field(packet,"totalCount"))
+        if total>20000 || total<=route.count || ecovacs.integer(core.field(packet,"traceStart"))!=route.count { return }
+        let data=unzip(core.text(packet,"traceValue"))
+        if data.len()/5>total-route.count || !ecovacs.extend_trace(mut route,data,angle) || route.count>=total { return }
+    }
+}
+
+priv fn archive(route:ecovacs.Route,revision:str) needs {System} {
+    if route.count<2 { return }
+    let routes=parse(get("history"))
+    let history="[{\"revision\":${quote(revision)},\"saved_at\":${System.now()},\"points\":[${route.points}]}"
+    let kept:u64=1
+    for i in 0..routes.len() {
+        let .Some(entry) = routes.at_view(i) else { break }
+        if i==0 && core.text(entry,"revision")==revision {
+            let previous=core.field(entry,"points")
+            let old=previous.encode()
+            if old=="[${route.points}]" { return }
+            if previous.len()>=20 && route.points.starts_with(old[1..old.len()-1]) { continue }
+        }
+        history.push(",${entry.encode()}")
+        kept+=1
+        if kept==10 { break }
+    }
+    put("history","$history]")
+}
+
+priv fn read_work(bot:Bot) -> (str,str) needs {System} {
+    let charge=observe(bot,.Charge)
+    ecovacs.work(charge,observe(bot,.Work))
+}
+
+priv fn sample(bot:Bot,plan:ecovacs.Plan,mut route:ecovacs.Route) -> bool needs {System} {
+    let battery=observe(bot,.Battery)
+    if !core.field(battery,"value").is_number() { return false }
+    let charge=observe(bot,.Charge)
+    let reading=ecovacs.vacuum(battery,charge,observe(bot,.Work))
+    let level=match reading.battery { .Some(n) => "$n", .None => "null" }
+    let state=reading.state
+    let station=reading.station
+    let at=System.now()
+    let active=state=="cleaning" || state=="paused" || state=="returning"
+    let ended=route.active && (state=="idle" || state=="docked")
+    if active && !route.active { route=ecovacs.Route {active:true} }
+    let pos=observe(bot,.Position)
+    let robot=ecovacs.position(pos,"deebotPos",plan.angle)
+    let dock=ecovacs.position(pos,"chargePos",plan.angle)
+    if !plan.revision.is_empty() && (active || ended || route.count==0) { trace_batch(mut route,bot,plan.angle) }
+    if ended { route.active=false
+        archive(route,plan.revision) }
+    let tracking="{\"revision\":${quote(plan.revision)},\"robot\":$robot,\"dock\":$dock,\"points\":[${route.points}]}"
+    put("status","{\"battery\":$level,\"state\":\"$state\",\"station\":\"$station\",\"observed_at\":$at,\"tracking\":$tracking}")
+    state!="unavailable"
+}

@@ -1,0 +1,29 @@
+namespace core
+
+pub fn field(v: std.json.Value, key: str) -> std.json.Value {
+    smarthome.field(v, key)
+}
+
+pub fn text(v: std.json.Value, key: str) -> str {
+    smarthome.text(v, key)
+}
+
+pub fn flag(v: std.json.Value, key: str) -> bool {
+    smarthome.flag(v, key)
+}
+
+pub fn num(v: std.json.Value, key: str) -> u64 {
+    smarthome.num(v, key)
+}
+
+pub fn ready(status: std.json.Value) -> bool {
+    smarthome.ready(status)
+}
+
+pub fn valid_room(layout: std.json.Value, revision: str, room: str) -> bool {
+    smarthome.valid_room(layout, revision, room)
+}
+
+pub fn can_start(layout: std.json.Value, status: std.json.Value, revision: str, room: str) -> bool {
+    smarthome.can_start(layout, status, revision, room)
+}

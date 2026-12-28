@@ -1,0 +1,25 @@
+Package {
+    name: "server"
+    entry: "server.main"
+    ffi: Ffi {
+        symbols: ["jv_*"]
+        macos: Link {
+            c_sources: ["platform.c"]
+            c_flags: ["-I/opt/homebrew/include"]
+            libs: ["sqlite3","curl","lzma","zstd","crypto"]
+            ld_flags: ["-L/opt/homebrew/lib"]
+            frameworks: ["Security","CoreFoundation"]
+        }
+    }
+    deps: [
+        Dep { name: "smarthome", source: .Path { path: "../pkg/smarthome" } }
+        Dep { name: "ecovacs", source: .Path { path: "../pkg/ecovacs" } }
+        Dep { name: "homeassistant", source: .Path { path: "../pkg/homeassistant" } }
+        Dep { name: "core", source: .Path { path: "../core" } }
+        Dep { name: "houseprotocol", source: .Path { path: "../pkg/houseprotocol" } }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    caps: [.Fs, .Net, .Stdio, .Clock, .Random, .Scheduler, .Process, .Env]
+}

@@ -1,0 +1,271 @@
+namespace server
+
+priv fn asset(path: str, mime: str) -> http.Response needs { std.sys.Fs } {
+    let data = resource("public/$path")
+    if data.len()==0 { return http.Response.empty(404) }
+    http.Response.bytes(200, move data).with_content_type(mime)
+}
+
+priv fn is_model(path: str) -> bool {
+    let prefix = "/api/vacuum/model/"
+    if !path.starts_with(prefix) || path.len() != prefix.len()+64 { return false }
+    for i in prefix.len()..path.len() {
+        let b = path.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+priv fn turn_route(path: str, post: bool) -> bool {
+    let parts = path.split("/")
+    if parts.len() != 5 || parts[1] != "api" || parts[2] != "turns" || parts[3].len() != 36 { return false }
+    for i in 0..36 {
+        let b = parts[3].byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b == '-') { return false }
+    }
+    if post { parts[4]=="stop" || parts[4]=="continue" } else { parts[4]=="audio" }
+}
+
+priv fn allowed(path: str, post: bool) -> bool {
+    if turn_route(path,post) { return true }
+    if post {
+        return path == "/api/auth/pair" || path == "/api/auth/logout" || path == "/api/commands" || path == "/api/turns"
+    }
+    path == "/api/auth/status" || path == "/api/snapshot" || path == "/api/vacuum" ||
+        path == "/api/vacuum/history" || path == "/api/vacuum/rooms" || is_model(path)
+}
+
+priv fn display_mode() -> bool needs {std.sys.Env} {
+    (std.sys.Env.arg(0) ?? "")=="display"
+}
+
+priv fn agent_mode() -> bool needs {std.sys.Env} {
+    (std.sys.Env.arg(0) ?? "")=="agent"
+}
+
+priv fn port() -> u16 needs {std.sys.Env} {
+    std.num.parse_u16(env("JARVIS_PORT")) ?? (if connector_mode() {8800} else if agent_mode() {8799} else if display_mode() {8798} else {8797})
+}
+
+priv fn host_name() -> str needs {std.sys.Env} {
+    "127.0.0.1:${port()}"
+}
+
+priv fn authorize_status(id:str,tv:bool) -> http.Response needs {System,std.sys.Env} {
+    if id.is_empty() { return json(200,r#"{"authenticated":false}"#) }
+    if tv { return json(200,r#"{"authenticated":true}"#) }
+    let name=sql("SELECT name FROM devices WHERE id=?",[id.clone()])
+    let mapped=!env("JARVIS_ECOVACS_DIR").is_empty()
+    let hub=!mapped && ha_ready() && homeassistant.valid(setting("HA_VACUUM_ENTITY"),"vacuum")
+    let scene=if ha_ready() && homeassistant.valid(setting("HA_SCENE_ENTITY"),"scene") {setting("HA_SCENE_NAME")} else {""}
+    json(200,"{\"authenticated\":true,\"role\":\"controller\",\"device_id\":${quote(id)},\"device_name\":${quote(name)},\"vacuum_enabled\":${mapped || hub},\"vacuum_control\":$hub,\"vacuum_map\":$mapped,\"home_scene_name\":${quote(scene)}}")
+}
+
+priv fn vacuum_status() -> str needs {System,std.sys.Env} {
+    if env("JARVIS_ECOVACS_DIR").is_empty() { return ha_status() }
+    if core.text(parse(get("rooms")),"revision").is_empty() {
+        return r#"{"state":"unavailable","battery":null}"#
+    }
+    observed_status()
+}
+
+priv fn vacuum_api(path:str) -> http.Response needs {System,std.sys.Fs,std.sys.Env} {
+    let dir=env("JARVIS_ECOVACS_DIR")
+    if path=="/api/vacuum" { return json(200,vacuum_status()) }
+    if dir.is_empty() { return http.Response.empty(404) }
+    if path=="/api/vacuum/history" {
+        let routes=get("history")
+        return json(200,if routes.is_empty() {"[]"} else {routes})
+    }
+    let plan=get("rooms")
+    if core.text(parse(plan),"revision").is_empty() {
+        plan=get("verified_layout")
+        if plan.is_empty() { plan=read_file("$dir/ecovacs-rooms.json") }
+        if core.text(parse(plan),"revision").is_empty() { return http.Response.empty(503) }
+        plan=sql("SELECT json_set(?,'$.cached',json('true'))",[plan.clone()])
+    }
+    if path=="/api/vacuum/rooms" {
+        let last=get("last_request")
+        let status=sql("SELECT state FROM blood_jobs ORDER BY submitted DESC LIMIT 1",[])
+        return json(200,sql("SELECT json_set(?,'$.last_request',json(nullif(?,'')),'$.request_status',?)",[plan,last,status]))
+    }
+    let key=core.text(parse(plan),"revision")
+    if !is_model(path) || path!="/api/vacuum/model/$key" { return http.Response.empty(404) }
+    let buf=std.sys.Fs.read("$dir/ecovacs-$key.glb") catch { std.sys.IoError {..} => return http.Response.empty(404) }
+    http.Response.bytes(200,move buf).with_content_type("model/gltf-binary")
+}
+
+priv fn house_snapshot() -> str needs {System} {
+    if !begin() { return "" }
+    schedule()
+    expire_display()
+    let body="{\"revision\":${revision()},\"groceries\":${groceries(false)},\"reminders\":${reminders()},\"display\":${display_status()}}"
+    if commit() { body } else { "" }
+}
+
+priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,System} {
+    let path=std.text.from_utf8_lossy(req.path())
+    let post=req.method()==.Post
+    let tv=display_mode()
+    let host=req.header("host") ?? ""
+    let forwarded=host!=host_name()
+    if forwarded {
+        let p=std.num.parse_u16(setting("JARVIS_REX_PORT")) ?? 0
+        if p<1024 || tv || connector_mode() { return http.Response.empty(403) }
+        let expected=if agent_mode() { "127.0.0.1:$p" } else { "localhost:$p" }
+        if host!=expected { return http.Response.empty(403) }
+    }
+    if agent_mode() || connector_mode() {
+        if req.header("origin").is_some() && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }
+        return agent_api(req,path)
+    }
+    if !post && req.method()!=.Get { return http.Response.empty(405) }
+    if (post || req.header("origin").is_some()) && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }
+    if !post {
+        if path=="/health" { return http.Response.text(200,"jarvis-blood") }
+        if tv {
+            match path {
+                "/" => return asset("display.html","text/html; charset=utf-8")
+                "/jarvis-tv.wasm" => return asset("app.wasm","application/wasm")
+                "/jarvis-tv.js" => return asset("jarvis-tv.js","text/javascript")
+                _ => ()
+            }
+        } else {
+            match path {
+                "/" => return asset("index.html","text/html; charset=utf-8")
+                "/app.wasm" => return asset("app.wasm","application/wasm")
+                "/host.js" => return asset("host.js","text/javascript")
+                "/style.css" => return asset("style.css","text/css")
+                _ => ()
+            }
+        }
+    }
+    if tv {
+        if !path.starts_with("/api/display/") { return http.Response.empty(404) }
+    } else if !allowed(path,post) { return http.Response.empty(404) }
+    let mime=req.header("content-type") ?? ""
+    let audio=path=="/api/turns" && mime.starts_with("multipart/form-data;")
+    if post && !mime.starts_with("application/json") && !audio { return http.Response.empty(415) }
+    if System.open(database())!=1 { return http.Response.empty(503) }
+    defer System.close()
+    let data:std.json.Value=if post && !audio { std.json.Value.parse_bytes(req.body_bytes()) ?? .Null } else { .Null }
+    let cookie_name=if forwarded {"jarvis_rex_controller"} else {cookie(tv)}
+    if post && path==(if tv {"/api/display/auth"} else {"/api/auth/pair"}) { return pair(data,tv,cookie_name) }
+    let id=device(req,tv,cookie_name)
+    if !post && path==(if tv {"/api/display/auth/status"} else {"/api/auth/status"}) { return authorize_status(id,tv) }
+    if id.is_empty() { return http.Response.empty(401) }
+    if tv && post { return display_api(id,path,data) }
+    if path=="/api/auth/logout" {
+        if !revoke(id) { return http.Response.empty(503) }
+        return json(200,"{}").with_header("Set-Cookie","$cookie_name=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
+    }
+    if path=="/api/snapshot" {
+        let body=house_snapshot()
+        if body.is_empty() { return http.Response.empty(503) }
+        return json(200,body)
+    }
+    if path.starts_with("/api/vacuum") { return vacuum_api(path) }
+    if path.starts_with("/api/turns") { return turns(id,path,mime,req.body_bytes(),data) }
+    if path=="/api/commands" {
+        let reply=command(id,data)
+        if reply=="conflict" { return http.Response.empty(409) }
+        if reply.is_empty() { return http.Response.empty(400) }
+        return json(200,reply)
+    }
+    http.Response.empty(404)
+}
+
+priv layer Jarvis: http.App needs {std.sys.Fs,std.sys.Env,System} {
+    fn routes(mut _b:http.RouterBuilder) fails {http.RouteConflict} {}
+    fn handle(mut req:http.Request) -> http.Response {
+        serve(req).with_header("Cache-Control","private, no-store")
+            .with_header("X-Content-Type-Options","nosniff")
+            .with_header("Cross-Origin-Resource-Policy","same-origin")
+            .with_header("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; connect-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
+    provide { std.sys.Host, System, Jarvis, ui.WindowHost } {
+        let mode = std.sys.Env.arg(0) ?? (if setting("JARVIS_DESKTOP")=="1" { "desktop" } else { "serve" })
+        if mode=="desktop" {
+            if desktop()!=0 { std.sys.Stdio.write_out("Cannot open native window.\n")? }
+            return
+        }
+        if mode=="enroll" {
+            std.sys.Stdio.write_out(if enroll() {"Ecovacs session saved in Keychain.\n"} else {"Enrollment canceled or unavailable.\n"})?
+            return
+        }
+        if mode=="forget" {
+            std.sys.Stdio.write_out(if System.save_account([])==0 {"Ecovacs credentials removed.\n"} else {"Keychain unavailable.\n"})?
+            return
+        }
+        if mode == "probe" { probe()?
+            return }
+        if mode != "serve" && mode != "display" && mode != "agent" && mode != "connector" {
+            let arg = std.sys.Env.arg(1) ?? ""
+            if mode=="backup" || mode=="verify" {
+                let ready=System.readonly(database())==1 && healthy()
+                defer System.close()
+                if mode=="verify" {
+                    std.sys.Stdio.write_out(if ready {"Integrity OK.\n"} else {"Database check failed.\n"})?
+                } else {
+                    std.sys.Stdio.write_out(if ready && backup_copy(arg) {"Backup ready.\n"} else {"Backup failed.\n"})?
+                }
+                return
+            }
+            if mode=="restore" {
+                std.sys.Stdio.write_out(if restore_copy(arg,database()) {"Restored offline copy. Pair devices again.\n"} else {"Restore unavailable. Use a new database path.\n"})?
+                return
+            }
+            if System.open(database())!=1 || !setup() { std.sys.Stdio.write_out("Database unavailable.\n")?
+                return }
+            defer System.close()
+            match mode {
+                "link" => {
+                    let digest=binding(setting("JARVIS_DOMAIN"),setting("JARVIS_ISSUER"),setting("JARVIS_SUBJECT"),setting("JARVIS_CLIENT"))
+                    let ok=!digest.is_empty() && register_agent(arg,std.sys.Env.arg(2) ?? "read",digest)
+                    std.sys.Stdio.write_out(if ok {"Linked.\n"} else {"Link failed. Check the OAuth identity and scope.\n"})?
+                }
+                "grant" => {
+                    let token=grant_agent(arg,std.sys.Env.arg(2) ?? "read")
+                    std.sys.Stdio.write_out(if token.is_empty() {"Grant failed. Expected grant NAME [read|edit|control].\n"} else {"$token\n"})?
+                }
+                "pair" | "display-code" => std.sys.Stdio.write_out("${issue(arg,mode=="display-code")}\n")?
+                "devices" => std.sys.Stdio.write_out(sql("SELECT json_group_array(json_object('id',id,'name',name,'role',role,'revoked',revoked_at)) FROM devices",[]))?
+                "revoke" => std.sys.Stdio.write_out("Revoked ${revoke(arg)}\n")?
+                "schedule" => schedule()
+                "scheduler" => {
+                    while begin() {
+                        schedule()
+                        expire_display()
+                        let _=sql("UPDATE turns SET status='interrupted',timings_json=NULL WHERE status IN ('pending','running') AND julianday(updated_at)<julianday('now','-2 minutes')",[])
+                        let _=sql("UPDATE blood_jobs SET state='expired' WHERE state='queued' AND submitted<unixepoch()-15",[])
+                        let _=sql("UPDATE blood_jobs SET state='uncertain' WHERE state='checking' AND updated<unixepoch()-90",[])
+                        if !commit() { break }
+                        System.sleep_ms(2000)
+                    }
+                }
+                "watch" => watch()?
+                _ => std.sys.Stdio.write_out("Expected desktop, serve, display, agent, connector, link NAME [read|edit|control], grant NAME [read|edit|control], probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler, schedule, backup FILE, restore FILE or verify.\n")?
+            }
+            return
+        }
+        if System.open(database())!=1 || !setup() { std.sys.Stdio.write_out("Database unavailable.\n")?
+            return }
+        System.close()
+        let addr = std.sys.SocketAddr.parse_ip("127.0.0.1", port())?
+        let fd = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64 })?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Stdio.write_out("Jarvis · http://${host_name()}\n")?
+        http.serve_on(fd, http.ServeOptions { config: http.Config { max_body: 10*1024*1024+65536 } }, { _ => .Continue })?
+    }
+}
+
+test "only fixed controller operations are reachable" {
+    assert allowed("/api/vacuum", false)
+    assert !allowed("/api/vacuum", true)
+    assert !allowed("/api/vacuum/model/../../private", false)
+    assert !allowed("/api/commands", false)
+    assert !allowed("/api/anything", true)
+}

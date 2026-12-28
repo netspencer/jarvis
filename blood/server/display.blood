@@ -1,0 +1,84 @@
+namespace server
+
+priv fn display_status() -> str needs {System} {
+    sql("SELECT CASE WHEN session IS NOT NULL AND expires>unixepoch() AND seen>=unixepoch()-4 AND EXISTS(SELECT 1 FROM devices WHERE id=device AND revoked_at IS NULL) THEN json_object('status','ready','label',CASE WHEN card='groceries' THEN 'Showing groceries' WHEN card='pending' THEN 'Waiting for display' ELSE 'Mac window ready' END,'active_card',card) ELSE json_object('status','unavailable','label','Set up AirPlay','active_card','blank') END FROM blood_display",[])
+}
+
+priv fn blank_card() needs {System} {
+    let _=sql("UPDATE blood_display SET card='blank',command=NULL,ack_by=NULL,idle_until=NULL,revision=NULL",[])
+}
+
+priv fn expire_display() needs {System} {
+    let _=sql("UPDATE blood_display SET card='blank',command=NULL WHERE card<>'blank' AND (idle_until<=unixepoch() OR (card='pending' AND ack_by<=unixepoch()) OR expires<=unixepoch() OR seen<unixepoch()-4)",[])
+}
+
+priv fn present(op:str) -> Outcome needs {System} {
+    if op=="display.dismiss" { blank_card()
+        return Outcome {message:"Display cleared."} }
+    if op!="display.show_groceries" || core.text(parse(display_status()),"status")!="ready" { return reject("Set up the display first.") }
+    let _=sql("UPDATE blood_display SET card='pending',command=?,ack_by=unixepoch()+3,idle_until=unixepoch()+120,revision=(SELECT revision FROM list_meta)",[uuid()])
+    Outcome {message:"Waiting for the display to confirm.",status:"accepted_unconfirmed_state"}
+}
+
+priv fn screen_poll(who:str,msg:std.json.Value) -> str needs {System} {
+    expire_display()
+    let _=sql("UPDATE blood_display SET seen=unixepoch() WHERE device=?",[who.clone()])
+    let state=parse(sql("SELECT json_object('session',session,'card',card,'command',command,'revision',revision,'expiry',strftime('%Y-%m-%dT%H:%M:%SZ',expires,'unixepoch')) FROM blood_display WHERE device=? AND expires>unixepoch()",[who.clone()]))
+    let sid=core.text(state,"session")
+    let card=core.text(state,"card")
+    let cid=core.text(state,"command")
+    if sid.is_empty() { return r#"{"type":"display_state","card":"blank"}"# }
+    let kind=core.text(msg,"type")
+    if kind=="client_blanked" || kind=="connected" {
+        blank_card()
+    } else if card=="pending" && kind=="render_ack" && core.text(msg,"presentation_session_id")==sid && core.text(msg,"command_id")==cid && core.num(msg,"revision")==core.num(state,"revision") {
+        let _=sql("UPDATE blood_display SET card='groceries',ack_by=NULL",[])
+        return "{\"type\":\"ack_confirmed\",\"presentation_session_id\":${quote(sid)},\"command_id\":${quote(cid)}}"
+    } else if card=="pending" || card=="groceries" {
+        let rev=revision()
+        if card=="groceries" && rev=="${core.num(state,"revision")}" { return "{}" }
+        let _=sql("UPDATE blood_display SET revision=?,idle_until=unixepoch()+120",[rev.clone()])
+        let event=if card=="pending" {"show_groceries"} else {"update_groceries"}
+        return "{\"type\":\"$event\",\"presentation_session_id\":${quote(sid)},\"command_id\":${quote(cid)},\"revision\":$rev,\"items\":${groceries(true)},\"deadline_ms\":2500,\"idle_timeout_seconds\":120}"
+    }
+    "{\"type\":\"display_state\",\"card\":\"blank\",\"session_id\":${quote(sid)},\"session_expires_at\":${quote(core.text(state,"expiry"))}}"
+}
+
+priv fn display_api(who:str,path:str,msg:std.json.Value) -> http.Response needs {System} {
+    if !begin() { return http.Response.empty(503) }
+    let out="{}"
+    match path {
+        "/api/display/session/test-card" => {
+            let label=core.text(msg,"label")
+            if label!="A" && label!="B" { return http.Response.empty(400) }
+            let _=sql("UPDATE blood_display SET device=?,label=?,seen=unixepoch(),session=NULL,expires=NULL,card='blank'",[who.clone(),label.clone()])
+            out="{\"label\":\"$label\"}"
+        }
+        "/api/display/session/enable" => {
+            if !core.flag(msg,"test_card_confirmed") { return http.Response.empty(400) }
+            out=sql("UPDATE blood_display SET session=?,label=NULL,seen=unixepoch(),expires=unixepoch()+900,card='blank' WHERE device=? AND label IS NOT NULL AND seen>unixepoch()-120 RETURNING json_object('session_id',session,'expires_at',strftime('%Y-%m-%dT%H:%M:%SZ',expires,'unixepoch'))",[uuid(),who.clone()])
+            if out.is_empty() { return http.Response.empty(409) }
+        }
+        "/api/display/session/end" => {
+            let _=sql("UPDATE blood_display SET session=NULL,expires=NULL,card='blank' WHERE device=?",[who.clone()])
+        }
+        "/api/display/poll" => out=screen_poll(who,msg)
+        _ => return http.Response.empty(404)
+    }
+    if commit() { json(200,out) } else { http.Response.empty(503) }
+}
+
+test "a missing display acknowledgement never confirms presentation" {
+    provide {System,std.sys.Host} {
+        assert System.open(":memory:")==1
+        defer System.close()
+        assert setup()
+        let who=identify(redeem(issue("TV",true),true),true)
+        let _=display_api(who,"/api/display/session/test-card",parse(r#"{"label":"A"}"#))
+        let _=display_api(who,"/api/display/session/enable",parse(r#"{"test_card_confirmed":true}"#))
+        assert present("display.show_groceries").status=="accepted_unconfirmed_state"
+        assert screen_poll(who,.Null).contains("show_groceries")
+        let _=sql("UPDATE blood_display SET ack_by=0",[])
+        assert screen_poll(who,.Null).contains("blank")
+    }
+}

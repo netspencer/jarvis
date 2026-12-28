@@ -1,0 +1,111 @@
+namespace server
+
+priv const CLOUD:str = "https://portal-na.ecouser.net/api/"
+
+priv struct Bot {
+    auth:str = ""
+    uid:str = ""
+    did:str = ""
+    resource:str = ""
+}
+
+priv fn read_file(path:str) -> str needs {std.sys.Fs} {
+    let data = std.sys.Fs.read(path) catch {std.sys.IoError {..} => return ""}
+    std.text.from_utf8_lossy(data)
+}
+priv fn escape(s:str) -> str needs {System} {
+    System.escape(s)
+    result()
+}
+priv fn web(url:str,headers:str,body:[u8]) -> std.json.Value needs {System} {
+    let status = System.fetch(url,headers,body)
+    if status < 200 || status >= 300 { return .Null }
+    parse(result())
+}
+
+priv fn portal(path:str,body:str) -> std.json.Value needs {System} {
+    web("$CLOUD$path","Content-Type: application/json\nUser-Agent: Dalvik/2.1.0",body)
+}
+
+// Exchange the existing renewable US account held by macOS. Keep the short-lived
+// portal credentials in the observer process, never in the HTTP controller.
+priv fn connect_bot() -> Bot needs {System,std.sys.Fs,std.sys.Env} {
+    let dir = env("JARVIS_ECOVACS_DIR")
+    let app = read_file("$dir/client.conf").trim().split("\n")
+    let client = read_file("$dir/ecovacs-client-id").trim()
+    if dir.is_empty() || app.len()<2 || client.len()!=32 { return Bot {} }
+    if System.account()!=0 { return Bot {} }
+    let account = parse(result())
+    let uid = core.text(account,"user_id")
+    let access = core.text(account,"access_token")
+    if access.is_empty() || uid.is_empty() { return Bot {} }
+    let ms = System.now()*1000
+    let canonical = "accessToken=$access${"authTimespan="}$ms${"bizType=ECOVACS_IOTdeviceId="}$client${"openId=globaluid="}$uid"
+    System.legacy_md5("${app[0]}$canonical${app[1]}")
+    let signature = result()
+    let url = "https://gl-us-openapi.ecovacs.com/v1/global/auth/getAuthCode?uid=${escape(uid)}&accessToken=${escape(access)}&bizType=ECOVACS_IOT&deviceId=${escape(client)}&authTimespan=$ms&authSign=$signature&authAppkey=${escape(app[0])}"
+    let response = web(url,"",[])
+    let code = core.text(core.field(response,"data"),"authCode")
+    if code.is_empty() { return Bot {} }
+    let login = portal("users/user.do","{\"edition\":\"ECOGLOBLE\",\"userId\":${quote(uid)},\"token\":${quote(code)},\"realm\":\"ecouser.net\",\"resource\":${quote(client)},\"org\":\"ECOWW\",\"last\":\"\",\"country\":\"US\",\"todo\":\"loginByItToken\"}")
+    let user = core.text(login,"userId")
+    let token = core.text(login,"token")
+    if user.is_empty() || token.is_empty() { return Bot {} }
+    let auth = "{\"with\":\"users\",\"userid\":${quote(user)},\"realm\":\"ecouser.net\",\"token\":${quote(token)},\"resource\":${quote(client)}}"
+    let bot = Bot {}
+    for action in ["GetDeviceList","GetGlobalDeviceList"] {
+        let path = if action=="GetDeviceList" { "users/user.do" } else { "appsvr/app.do" }
+        let res = portal(path,"{\"auth\":$auth,\"userid\":${quote(user)},\"todo\":\"$action\"}")
+        let devices = core.field(res,"devices")
+        for i in 0..devices.len() {
+            let d = devices.at(i) ?? .Null
+            if core.text(d,"class") != ecovacs.CLASS { continue }
+            let did = core.text(d,"did")
+            if did.is_empty() || (!bot.did.is_empty() && did!=bot.did) { return Bot {} }
+            bot = Bot {auth:auth.clone(),uid:user.clone(),did:did.clone(),resource:core.text(d,"resource")}
+        }
+    }
+    bot
+}
+
+priv fn device_call(b:Bot,cmd:ecovacs.Command) -> std.json.Value needs {System} {
+    if b.did.is_empty() { return .Null }
+    let url = "iot/devmanager.do?mid=${ecovacs.CLASS}&did=${escape(b.did)}&td=q&u=${escape(b.uid)}&cv=1.67.3&t=a&av=1.3.1"
+    let body = ecovacs.envelope(cmd,parse(b.auth),b.did,b.resource,System.now())
+    return ecovacs.reply(portal(url,body))
+}
+
+priv fn observe(b:Bot,query:ecovacs.Query) -> std.json.Value needs {System} {
+    let body = device_call(b,.Read(query.clone()))
+    if core.num(body,"code")!=0 { return .Null }
+    core.field(body,"data")
+}
+
+priv fn unzip(s:str) -> Vec<u8> needs {System} {
+    let data = std.enc.base64_decode_vec(s,.Standard) ?? []
+    if data.len()<9 { return [] }
+    if data[0]==40 && data[1]==181 && data[2]==47 && data[3]==253 {
+        System.inflate(data,true)
+    } else {
+        let packed:Vec<u8> = []
+        for i in 0..data.len() {
+            if i==8 {
+                for _ in 0..4 { packed.push(0) }
+            }
+            packed.push(data[i])
+        }
+        System.inflate(packed,false)
+    }
+    bytes()
+}
+
+priv fn probe() needs {std.sys.Fs,std.sys.Env,std.sys.Stdio,System} fails {std.sys.IoError} {
+        let bot = connect_bot()
+        if bot.did.is_empty() {
+            std.sys.Stdio.write_out("US session or device selection unavailable.\n")?
+            return
+        }
+        let battery = observe(bot,.Battery)
+        let maps = observe(bot,.Maps)
+        std.sys.Stdio.write_out("Device selected. Battery ${core.num(battery,"value")}%. Map count ${core.field(maps,"info").len()}.\n")?
+}

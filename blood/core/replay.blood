@@ -1,0 +1,117 @@
+namespace core
+
+priv fn xy(p: std.json.Value) -> str {
+    let x = p.at(0) ?? .Null
+    let y = p.at(1) ?? .Null
+    if x.is_number() && y.is_number() { "${x.encode()} ${y.encode()}" } else { "" }
+}
+
+pub fn trace(points: std.json.Value, count: u64) -> str {
+    let path = ""
+    let gap = true
+    for i in 0..std.num.min(count,points.len()) {
+        let .Some(p) = points.at_view(i) else { break }
+        let point = xy(p)
+        if point.is_empty() { gap = true
+            continue }
+        let linked = (p.at(2) ?? .Null).as_bool() ?? false
+        path.push(if linked && !gap { "L" } else { "M" })
+        path.push(point)
+        gap = false
+    }
+    path
+}
+
+pub fn overlay(a: App, mut f: Frame) {
+    let count = point_count(a)
+    let end = if a.replay { std.num.min(a.frame+1,count) } else { count }
+    let line = ""
+    if a.trail && (a.replay || a.active) && end > 0 {
+        let path = if a.archive.is_empty() { trace(a.live,end) } else { trace(a.saved,end) }
+        line.push("<path d='$path'/>")
+    }
+    f.html.insert("route",move line)
+    let dock = xy(a.dock)
+    let robot = xy(a.robot)
+    if text(a.status,"state") == "docked" && robot.is_empty() { robot = dock.clone() }
+    if a.replay && end > 0 {
+        robot = if a.archive.is_empty() { xy(a.live.at(end-1) ?? .Null) } else { xy(a.saved.at(end-1) ?? .Null) }
+    }
+    let markers = ""
+    if !dock.is_empty() {
+        markers.push("<g transform='translate($dock)'><g class='upright'><rect x='-5' y='-5' width='10' height='10' rx='2'/><text y='2.6'>ϟ</text></g></g>")
+    }
+    if !robot.is_empty() {
+        let mode = if a.replay { "replay" } else { "current" }
+        markers.push("<g id='robot' class='$mode' data-xy='$robot' transform='translate($robot)'><g class='upright'><circle r='10' fill='#f9662344'/><circle r='6' fill='white' stroke='#ef581c' stroke-width='1.8'/><circle cy='-1.5' r='1.6'/><path d='M-3 2Q0 5 3 2' stroke='#27332f' fill='none'/></g></g>")
+    }
+    f.html.insert("markers",move markers)
+    let label = if a.replay { "Replay · $end / $count" } else if robot.is_empty() { "Position unavailable" } else { "Robot · $count points" }
+    let controls = "<div class='legend'>$label</div><div class='row player'><label>History <select aria-label='Route history' data-change='history'><option value=''>Latest</option>"
+    for i in 0..a.history.len() {
+        let .Some(r) = a.history.at_view(i) else { break }
+        if text(r,"revision") != a.revision { continue }
+        let t = num(r,"saved_at")
+        let selected = if a.archive == "$t" { " selected" } else { "" }
+        controls.push("<option value='$t' data-date='$t'$selected>$t</option>")
+    }
+    controls.push("</select></label>")
+    if count > 1 {
+        controls.push(button("play","",if a.playing { "Pause" } else if a.replay && end < count { "Play" } else { "Replay" },"",true))
+        controls.push("<input type='range' aria-label='Route point' min='0' max='${count-1}' value='${end-1}' data-change='seek'>")
+    }
+    if a.replay {
+        controls.push(button("speed","","${a.speed}×","",true))
+        controls.push(button("latest","","Back to live","on",true))
+    }
+    controls.push("</div>")
+    f.html.insert("player",move controls)
+}
+
+pub fn replay_event(mut a: App, e: Event) {
+    match e.kind {
+        "history" => {
+            latest(mut a)
+            for i in 0..a.history.len() {
+                let .Some(item) = a.history.at_view(i) else { break }
+                if text(item,"revision") == a.revision && "${num(item,"saved_at")}" == e.value {
+                    a.saved = field(item,"points")
+                    a.archive = e.value.clone()
+                    a.replay = true
+                    a.playing = a.saved.len() > 1
+                    break
+                }
+            }
+        }
+        "speed" => a.speed = if a.speed == 1 { 4 } else if a.speed == 4 { 12 } else { 1 }
+        "latest" => latest(mut a)
+        "play" => {
+            if point_count(a) < 2 { return }
+            if !a.replay || a.frame+1 >= point_count(a) { a.frame = 0 }
+            a.replay = true
+            a.playing = !a.playing
+        }
+        "seek" => {
+            let index = std.num.parse_u64(e.value) ?? 0
+            if index >= point_count(a) { return }
+            a.replay = true
+            a.frame = index
+            a.playing = false
+        }
+        "tick" => {
+            if !a.playing { return }
+            let count = point_count(a)
+            if count == 0 { latest(mut a)
+                return }
+            a.frame = std.num.min(count-1,a.frame+a.speed)
+            if a.frame+1 >= count { a.playing = false }
+        }
+        _ => ()
+    }
+    a.selected = ""
+}
+
+test "disconnected points never draw a line across an interruption" {
+    let points = std.json.Value.parse("[[1,2,false],[3,4,true],[7,8,false]]")?
+    assert trace(points,3) == "M1 2L3 4M7 8"
+}

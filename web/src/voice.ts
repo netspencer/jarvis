@@ -1,5 +1,3 @@
-import { newUuid } from './api';
-
 export const MAX_RECORDING_MS = 20_000;
 const TARGET_WAV_SAMPLE_RATE = 16_000;
 
@@ -158,13 +156,13 @@ export class VoiceRecorder {
    */
   async start(preAllocatedTurnId?: string): Promise<string> {
     if (this.active) {
-      return this.turnId ?? newUuid();
+      return this.turnId ?? crypto.randomUUID();
     }
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       throw new Error('Microphone capture is unavailable in this browser. Use text input below.');
     }
 
-    const turnId = preAllocatedTurnId ?? newUuid();
+    const turnId = preAllocatedTurnId ?? crypto.randomUUID();
     this.turnId = turnId;
     this.recordedChunks = [];
     this.pcmChunks = [];
@@ -270,7 +268,7 @@ export class VoiceRecorder {
       return null;
     }
     this.finishing = true;
-    const turnId = this.turnId ?? newUuid();
+    const turnId = this.turnId ?? crypto.randomUUID();
     const durationMs = Math.max(0, Date.now() - this.startedAt);
 
     this.clearTimers();

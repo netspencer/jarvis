@@ -1,0 +1,27 @@
+namespace server
+
+priv fn healthy() -> bool needs {System} {
+    sql("PRAGMA integrity_check",[])=="ok" &&
+        sql("SELECT count(*) FROM pragma_foreign_key_check",[])=="0" &&
+        sql("SELECT count(*) FROM list_meta WHERE id=1",[])=="1"
+}
+
+priv fn backup_copy(path:str) -> bool needs {System} {
+    if System.backup(path)!=1 { return false }
+    System.readonly(path)==1 && healthy()
+}
+
+// Restore only into a new offline destination. Ignore pending physical work,
+// old sign-ins and any in-flight assistant turns when restoring a household.
+priv fn restore_copy(source:str,target:str) -> bool needs {System,std.sys.Fs} {
+    defer System.close()
+    if System.readonly(source)!=1 || !healthy() || !backup_copy(target) { return false }
+    if System.open(target)!=1 || !setup() || !begin() { return false }
+    let _=sql("UPDATE devices SET revoked_at=?,session_token_hash=NULL WHERE revoked_at IS NULL",[now()])
+    let _=sql("DELETE FROM pairing_codes WHERE used_at IS NULL",[])
+    let _=sql("DELETE FROM blood_jobs",[])
+    let _=sql("DELETE FROM blood_settings WHERE key IN ('status','rooms','last_request')",[])
+    let _=sql("UPDATE turns SET status='interrupted',timings_json=NULL WHERE status IN ('running','pending')",[])
+    let _=sql("UPDATE blood_display SET session=NULL,card='blank',expires=NULL,label=NULL",[])
+    commit() && healthy()
+}

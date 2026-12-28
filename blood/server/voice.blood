@@ -1,0 +1,72 @@
+namespace server
+
+priv struct Take {
+    id:str = ""
+    mime:str = ""
+    audio:Vec<u8> = []
+}
+
+priv fn recording(mime:str,raw:[u8]) -> Take {
+    let parts=mime.split("boundary=")
+    if parts.len()!=2 || parts[1].is_empty() || parts[1].len()>128 { return Take {} }
+    let boundary="--${parts[1].replace("\"","")}"
+    let at:u64=0
+    let take=Take {}
+    for _ in 0..4 {
+        if at>=raw.len() || !std.bytes.starts_with(raw[at..raw.len()],boundary) { break }
+        at+=boundary.len()
+        if at+2>raw.len() || raw[at]==45 { break }
+        let split=std.bytes.find(raw,at,raw.len(),"\r\n\r\n")
+        if split==raw.len() || split-at>2048 { return Take {} }
+        let header=std.text.from_utf8_lossy(raw[at..split])
+        let start=split+4
+        let end=std.bytes.find(raw,start,raw.len(),"\r\n$boundary")
+        if end>=raw.len() { return Take {} }
+        if header.contains("name=\"turn_id\"") { take.id=std.text.from_utf8_lossy(raw[start..end]) }
+        else if header.contains("name=\"mime_type\"") { take.mime=std.text.from_utf8_lossy(raw[start..end]) }
+        else if header.contains("name=\"audio\"") { take.audio=raw[start..end].to_vec() }
+        at=end+2
+    }
+    take
+}
+
+priv fn live() -> bool needs {std.sys.Env} { env("JARVIS_PROFILE")=="live" }
+
+priv fn transcribe(t:Take) -> str needs {System,std.sys.Env} {
+    if t.audio.len()==0 || t.audio.len()>10485760 { return "" }
+    if env("JARVIS_PROFILE")=="test" && std.bytes.starts_with(t.audio,"FAKE_TEXT:") {
+        return std.text.from_utf8_lossy(t.audio[10..t.audio.len()])
+    }
+    let key=setting("ELEVENLABS_API_KEY")
+    if !live() || key.is_empty() { return "" }
+    let mime=t.mime.split(";")[0]
+    let ext=match mime {
+        "audio/webm" => "webm"
+        "audio/ogg" => "ogg"
+        "audio/mp4" => "m4a"
+        "audio/wav" => "wav"
+        _ => return ""
+    }
+    let sep=uuid()
+    let form=std.bytes.of_str("--$sep\r\nContent-Disposition: form-data; name=\"model_id\"\r\n\r\nscribe_v1\r\n--$sep\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording.$ext\"\r\nContent-Type: $mime\r\n\r\n")
+    form.push_bytes(t.audio)
+    form.push_bytes("\r\n--$sep--\r\n")
+    let res=web("https://api.elevenlabs.io/v1/speech-to-text","xi-api-key: $key\nContent-Type: multipart/form-data; boundary=$sep",form)
+    core.text(res,"text")
+}
+
+priv fn speech(who:str,id:str) -> http.Response needs {System,std.sys.Env} {
+    let key=setting("ELEVENLABS_API_KEY")
+    let answer=sql("SELECT response_text FROM turns WHERE device_id=? AND turn_id=? AND status='completed' AND julianday(updated_at)>julianday('now','-10 minutes')",[who.clone(),id.clone()])
+    if !live() || answer.is_empty() || key.is_empty() { return http.Response.empty(404) }
+    let selected=setting("ELEVENLABS_VOICE_ID")
+    let voice=if selected.is_empty() {"21m00Tcm4TlvDq8ikWAM"} else {escape(selected)}
+    let body="{\"text\":${quote(answer)},\"model_id\":\"eleven_turbo_v2_5\"}"
+    if System.fetch("https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=mp3_44100_128","Content-Type: application/json\nAccept: audio/mpeg\nxi-api-key: $key",body)!=200 { return http.Response.empty(502) }
+    http.Response.bytes(200,bytes()).with_content_type("audio/mpeg")
+}
+
+test "multipart audio stays binary" {
+    let take=recording("multipart/form-data; boundary=abc","--abc\r\nContent-Disposition: form-data; name=\"audio\"\r\n\r\ntest\r\n--abc--\r\n")
+    assert take.audio.len()==4
+}

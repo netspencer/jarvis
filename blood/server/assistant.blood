@@ -1,0 +1,140 @@
+namespace server
+
+// A turn can propose a single validated operation. The browser releases the
+// second phase only while the originating turn is still active.
+priv fn action(name:str,args:str) -> str {
+    "{\"op\":${quote(name)},\"args\":$args}"
+}
+
+priv fn answer(text:str) -> str { "{\"answer\":${quote(text)}}" }
+
+priv fn plan_local(text:str) -> str needs {System,std.sys.Env} {
+    let lower=std.text.ascii_lower_str(text)
+    if lower.starts_with("add ") && lower.ends_with(" to groceries") && lower.len()>17 {
+        let name=text[4..text.len()-13].trim()
+        return action("groceries.add","{\"name\":${quote(name)}}")
+    }
+    if lower=="show groceries" || lower=="show groceries on tv" || lower=="show the list" {
+        return action("display.show_groceries","{}")
+    }
+    if lower=="dismiss" || lower=="dismiss display" { return action("display.dismiss","{}") }
+    if lower=="list groceries" || lower=="groceries" { return action("groceries.list","{}") }
+    if lower=="reminders" || lower=="list reminders" { return action("reminders.list","{}") }
+    if lower=="vacuum status" || lower=="where is the vacuum?" { return action("vacuum.status","{}") }
+    if !setting("HA_SCENE_NAME").is_empty() && lower=="activate ${std.text.ascii_lower_str(setting("HA_SCENE_NAME"))}" {
+        return action("home.activate_scene","{\"scene_name\":${quote(setting("HA_SCENE_NAME"))}}")
+    }
+    if lower=="start vacuum" || lower=="dock vacuum" || lower=="pause vacuum" {
+        return action("vacuum.command","{\"action\":${quote(lower.split(" ")[0])}}")
+    }
+    ""
+}
+
+priv fn plan_request(text:str) -> str needs {System,std.sys.Env} {
+    let local=plan_local(text)
+    if !local.is_empty() { return local }
+    let key=setting("ANTHROPIC_API_KEY")
+    if !live() || key.is_empty() { return answer("Try “Add milk to groceries”, “List reminders”, “Show groceries” or “Vacuum status”.") }
+    let model=setting("JARVIS_ANTHROPIC_MODEL")
+    let selected=if model.is_empty() {"claude-sonnet-4-5"} else {model.clone()}
+    let rules="Choose one household action for the explicit user request. Return JSON only, either {\"answer\":\"short reply\"} or {\"op\":\"...\",\"args\":{...}}. Never claim a write succeeded. Allowed actions groceries.list, groceries.add with name and optional quantity, groceries.set_checked with name and checked boolean, reminders.list, reminders.create with title and local_datetime YYYY-MM-DDTHH:MM, reminders.cancel or reminders.acknowledge with title, vacuum.status, display.show_groceries, display.dismiss. Ask for clarification if ambiguous. Local time ${sql("SELECT datetime('now','localtime')",[])}."
+    let body="{\"model\":${quote(selected)},\"max_tokens\":350,\"system\":${quote(rules)},\"messages\":[{\"role\":\"user\",\"content\":${quote(text)}}]}"
+    let r=web("https://api.anthropic.com/v1/messages","Content-Type: application/json\nanthropic-version: 2023-06-01\nx-api-key: $key",body)
+    let first=core.field(r,"content").at(0) ?? .Null
+    let proposal=parse(core.text(first,"text"))
+    let op=core.text(proposal,"op")
+    match op {
+        "groceries.add" | "groceries.list" | "groceries.set_checked" | "reminders.list" |
+        "reminders.create" | "reminders.acknowledge" | "reminders.cancel" |
+        "vacuum.status" | "display.show_groceries" | "display.dismiss" => proposal.encode()
+        _ => {
+            let reply=core.text(proposal,"answer")
+            answer(if reply.is_empty() {"Assistant unavailable. Try the direct controls."} else {reply})
+        }
+    }
+}
+
+priv fn list_names(items:std.json.Value,key:str) -> str {
+    let out=""
+    for i in 0..items.len() {
+        if !out.is_empty() { out.push(", ") }
+        out.push(core.text(items.at(i) ?? .Null,key))
+        if out.len()>600 { break }
+    }
+    if out.is_empty() {"The list is empty."} else {out}
+}
+
+priv fn run_plan(who:str,id:str,proposal:std.json.Value) -> str needs {System,std.sys.Env} {
+    let op=core.text(proposal,"op")
+    let args=core.field(proposal,"args")
+    if op.is_empty() { return core.text(proposal,"answer") }
+    if op=="groceries.list" { return list_names(parse(groceries(true)),"name") }
+    if op=="reminders.list" { return list_names(parse(reminders()),"title") }
+    if op=="vacuum.status" {
+        let status=parse(if env("JARVIS_ECOVACS_DIR").is_empty() {ha_status()} else {observed_status()})
+        let level=core.field(status,"battery")
+        let info=if level.is_number() {" Battery ${level.encode()}%."} else {""}
+        return "Vacuum is ${core.text(status,"state")}.$info"
+    }
+    if op=="groceries.set_checked" {
+        let item=sql("SELECT iif(count(*)=1,min(id),'') FROM groceries WHERE normalized_name=? AND deleted=0 AND checked=0",[normalize(core.text(args,"name"))])
+        if item.is_empty() || !core.flag(args,"checked") { return "Choose the item from the grocery list." }
+        args=parse("{\"id\":${quote(item)},\"checked\":true}")
+    }
+    if op=="reminders.cancel" || op=="reminders.acknowledge" {
+        let task=sql("SELECT iif(count(*)=1,min(id),'') FROM reminders WHERE normalized_title=? AND state IN ('scheduled','due')",[normalize(core.text(args,"title"))])
+        if task.is_empty() { return "Select the specific reminder to update." }
+        args=parse("{\"id\":${quote(task)}}")
+    }
+    let request=parse("{\"operation\":${quote(op)},\"request_id\":\"turn-$id\",\"args\":${args.encode()}}")
+    let message=core.text(parse(command(who,request)),"message")
+    if message.is_empty() {"Check the current state before retrying."} else {message}
+}
+
+priv fn turn_view(who:str,id:str) -> http.Response needs {System,std.sys.Env} {
+    let record=parse(sql("SELECT json_object('status',status,'text',response_text,'transcript',transcript) FROM turns WHERE device_id=? AND turn_id=?",[who.clone(),id.clone()]))
+    let state=core.text(record,"status")
+    if state.is_empty() { return http.Response.empty(404) }
+    let speak=live() && !setting("ELEVENLABS_API_KEY").is_empty() && state=="completed"
+    let response=if state=="completed" {core.text(record,"text")} else if state=="pending" {""} else {"Turn was interrupted."}
+    json(200,"{\"turn_id\":${quote(id)},\"status\":${quote(state)},\"response_text\":${quote(response)},\"transcript\":${quote(core.text(record,"transcript"))},\"audio_available\":$speak}")
+}
+
+priv fn turns(who:str,path:str,mime:str,raw:[u8],data:std.json.Value) -> http.Response needs {System,std.sys.Env} {
+    if path=="/api/turns" {
+        let audio=mime.starts_with("multipart/")
+        let take=if audio {recording(mime,raw)} else {Take {}}
+        let id=if audio {take.id.clone()} else {core.text(data,"turn_id")}
+        if !turn_route("/api/turns/$id/stop",true) { return http.Response.empty(400) }
+        let text=core.text(data,"text").trim()
+        System.digest(if audio {take.audio.view_of()} else {raw})
+        let hash=result()
+        let prev=sql("SELECT payload_hash FROM turns WHERE device_id=? AND turn_id=?",[who.clone(),id.clone()])
+        if !prev.is_empty() {
+            if prev!=hash { return http.Response.empty(409) }
+            return turn_view(who,id)
+        }
+        if audio { text=transcribe(take).trim() }
+        if text.is_empty() || text.len()>4096 { return http.Response.empty(422) }
+        let plan=plan_request(text)
+        let saved=sql("INSERT OR IGNORE INTO turns(device_id,turn_id,payload_hash,transcript,status,timings_json,created_at,updated_at) SELECT ?1,?2,?3,?4,'pending',?5,?6,?6 WHERE NOT EXISTS(SELECT 1 FROM turn_stops WHERE device_id=?1 AND turn_id=?2) RETURNING turn_id",[who.clone(),id.clone(),hash,text,plan,now()])
+        if saved.is_empty() { return http.Response.empty(409) }
+        return turn_view(who,id)
+    }
+    let parts=path.split("/")
+    let id=parts[3]
+    if parts[4]=="audio" { return speech(who,id) }
+    if parts[4]=="stop" {
+        if !begin() { return http.Response.empty(503) }
+        let _=sql("INSERT OR IGNORE INTO turn_stops(device_id,turn_id,stopped_at) VALUES(?,?,?)",[who.clone(),id.clone(),now()])
+        let _=sql("UPDATE turns SET status='canceled',timings_json=NULL WHERE device_id=? AND turn_id=? AND status='pending'",[who.clone(),id.clone()])
+        if commit() { return json(200,"{}") }
+        return http.Response.empty(503)
+    }
+    let proposal=sql("UPDATE turns SET status='running' WHERE device_id=? AND turn_id=? AND status='pending' AND julianday(created_at)>julianday('now','-1 minute') RETURNING timings_json",[who.clone(),id.clone()])
+    if !proposal.is_empty() {
+        let reply=run_plan(who,id,parse(proposal))
+        let _=sql("UPDATE turns SET status='completed',timings_json=NULL,response_text=?,updated_at=? WHERE device_id=? AND turn_id=?",[reply,now(),who.clone(),id.clone()])
+    }
+    turn_view(who,id)
+}

@@ -1,0 +1,62 @@
+namespace houseprotocol
+
+// Only accept operator-supplied DNS names. The reverse proxy owns TLS.
+pub fn domain(name:str) -> bool {
+    if !name.contains(".") || name.len()>253 { return false }
+    for label in name.split(".") {
+        if label.len()==0 || label.len()>63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let c=label.byte(i)
+            if !(c>='a' && c<='z' || c>='0' && c<='9' || c=='-') { return false }
+        }
+    }
+    true
+}
+
+pub fn discovery(host:str,issuer:str,path:str) -> str {
+    if !domain(host) || !domain(issuer) { return "" }
+    if path=="/.well-known/poppy.json" {
+        let scopes=r#"{"jarvis:read":"Read private household lists, vacuum location, rooms and routes","jarvis:edit":"Read and edit lists and reminders","jarvis:control":"Read, edit and control the vacuum, scene and display"}"#
+        let hints=r#"{"jarvis:read":{"changes":"none","personal_data":true},"jarvis:edit":{"changes":"irreversible","personal_data":true},"jarvis:control":{"changes":"irreversible","personal_data":true}}"#
+        return "{\"protocol_version\":\"1.0\",\"organization\":{\"name\":\"Jarvis\",\"domain\":\"$host\"},\"auth\":{\"issuer\":\"https://$issuer\",\"scopes\":$scopes,\"scope_hints\":$hints},\"apis\":[{\"type\":\"mcp\",\"url\":\"https://$host/mcp\",\"description\":\"Household lists, reminders and smart home devices\"}]}"
+    }
+    let suffix=match path {
+        "/.well-known/oauth-protected-resource" => ""
+        "/.well-known/oauth-protected-resource/mcp" => "/mcp"
+        _ => return ""
+    }
+    "{\"resource\":\"https://$host$suffix\",\"authorization_servers\":[\"https://$issuer\"],\"scopes_supported\":[\"jarvis:read\",\"jarvis:edit\",\"jarvis:control\"]}"
+}
+
+priv fn rank(scope:str) -> u64 {
+    match scope { "read" => 1, "edit" => 2, "control" => 3, _ => 0 }
+}
+
+// The remote grant and local grant are independent ceilings. This profile
+// requires a single MCP audience and rejects key-bound access tokens.
+pub fn authorized(claims:std.json.Value,host:str,issuer:str,ceiling:str,now:u64) -> str {
+    if !domain(host) || !domain(issuer) || !smarthome.flag(claims,"active") ||
+        smarthome.text(claims,"iss")!="https://$issuer" || smarthome.text(claims,"aud")!="https://$host/mcp" ||
+        smarthome.num(claims,"exp")<=now || smarthome.num(claims,"nbf")>now ||
+        smarthome.text(claims,"sub").is_empty() || smarthome.text(claims,"client_id").is_empty() ||
+        claims.get_view("cnf").is_some() { return "" }
+    let kind=smarthome.text(claims,"token_type")
+    if !kind.is_empty() && std.text.ascii_lower_str(kind)!="bearer" { return "" }
+    let strongest:u64=0
+    for scope in smarthome.text(claims,"scope").split(" ") {
+        if scope.starts_with("jarvis:") { strongest=std.num.max(strongest,rank(scope[7..scope.len()])) }
+    }
+    match std.num.min(rank(ceiling),strongest) { 1 => "read", 2 => "edit", 3 => "control", _ => "" }
+}
+
+test "discovery names the MCP resource and access is bounded by local consent" {
+    let doc=std.json.Value.parse(discovery("house.example","id.example","/.well-known/poppy.json"))?
+    assert smarthome.text(doc,"protocol_version")=="1.0"
+    assert !domain("bad.example/path") && !domain("injected.example\n")
+    let c=std.json.Value.parse(r#"{"active":true,"iss":"https://id.example","aud":"https://house.example/mcp","exp":20,"sub":"owner","client_id":"client","scope":"jarvis:edit"}"#)?
+    assert authorized(c,"house.example","id.example","read",10)=="read"
+    assert authorized(c,"house.example","id.example","control",10)=="edit"
+    assert authorized(c,"house.example","id.example","control",20)==""
+    assert authorized(c,"other.example","id.example","control",10)==""
+    assert authorized(c,"house.example","other.example","control",10)==""
+}

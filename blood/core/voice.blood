@@ -1,0 +1,82 @@
+namespace core
+
+pub fn voice_view(a: App, mut f: Frame) {
+    f.turn = a.turn.clone()
+    let html = ""
+    if a.recording {
+        html.push(button("finish","","Send recording","primary",true))
+        html.push(button("discard","","Discard","",true))
+    } else if a.busy && !a.turn.is_empty() {
+        html.push(button("stop","","Stop reply","",true))
+    } else {
+        if !a.consent {
+            html.push("<p>With cloud voice enabled, ElevenLabs processes audio and Anthropic processes transcripts. Jarvis keeps no local recording. Provider retention policies apply.</p>")
+            html.push(button("consent","","Enable voice controls","",!a.busy))
+        } else {
+            html.push(button("record","","Record · 20s max","",!a.busy))
+        }
+        if a.audio {
+            html.push(button("speak","","Play reply","",true))
+            html.push(button("silence","","Stop","",true))
+        }
+    }
+    f.html.insert("voice",move html)
+}
+
+pub fn voice_event(mut a: App, e: Event, mut f: Frame) -> bool {
+    match e.kind {
+        "consent" => a.consent = true
+        "record" => {
+            if a.busy || !a.consent || a.recording { return true }
+            a.recording = true
+            a.turn = e.uuid.clone()
+            a.audio = false
+            f.effect = "record"
+        }
+        "discard" | "mic_error" => {
+            if !a.recording { return true }
+            a.recording = false
+            a.turn = ""
+            f.effect = "discard"
+            if e.kind == "mic_error" { f.html.insert("notice","Microphone unavailable.") }
+        }
+        "finish" => {
+            if !a.recording { return true }
+            f.effect = "finish"
+        }
+        "recorded" => {
+            if !a.recording || a.turn != e.value { return true }
+            a.busy = true
+            a.recording = false
+            f.post = "/api/turns"
+            f.effect = "upload"
+        }
+        "speak" | "silence" => {
+            if a.audio { f.effect = e.kind.clone() }
+        }
+        "stop" => {
+            if a.turn.is_empty() { return true }
+            f.effect = "silence"
+            f.post = "/api/turns/${a.turn}/stop"
+            f.body = "{}"
+            a.turn = ""
+            a.busy = false
+            f.html.insert("notice","Reply stopped. Already sent commands may still run.")
+        }
+        _ => return false
+    }
+    voice_view(a,mut f)
+    true
+}
+
+test "recording needs consent and canceled takes never upload" {
+    let a = App { paired:true }
+    let before = update(mut a,Event { kind:"record", uuid:"t" })
+    assert before.effect.is_empty()
+    let _ = update(mut a,Event { kind:"consent" })
+    let start = update(mut a,Event { kind:"record", uuid:"t" })
+    assert start.effect == "record"
+    let _ = update(mut a,Event { kind:"discard" })
+    let late = update(mut a,Event { kind:"recorded", value:"t" })
+    assert late.post.is_empty()
+}

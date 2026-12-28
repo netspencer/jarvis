@@ -1,0 +1,22 @@
+namespace server
+
+priv fn load_plan(bot:Bot) -> ecovacs.Plan needs {System} {
+    let maps = core.field(observe(bot,.Maps),"info")
+    let mid = ""
+    let angle:u64 = 0
+    for i in 0..maps.len() {
+        let m = maps.at(i) ?? .Null
+        if core.num(m,"using")==1 && core.text(m,"mid")!="0" {
+            if !mid.is_empty() { return ecovacs.Plan {} }
+            mid=core.text(m,"mid")
+            angle=core.num(m,"angle")
+        }
+    }
+    if mid.is_empty() { return ecovacs.Plan {} }
+    let info = observe(bot,.Layout(mid.clone()))
+    let rooms = observe(bot,.Rooms(mid.clone()))
+    if core.text(info,"mid")!=mid || core.text(rooms,"mid")!=mid || core.text(rooms,"type")!="ar" { return ecovacs.Plan {} }
+    let layers = std.json.Value.parse_bytes(unzip(core.text(info,"info"))) ?? .Null
+    let subsets = std.json.Value.parse_bytes(unzip(core.text(rooms,"subsets"))) ?? .Null
+    ecovacs.floor_plan(mid,angle,layers,subsets)
+}

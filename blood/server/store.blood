@@ -1,0 +1,74 @@
+namespace server
+
+priv shareable extern service System {
+    fn open(path:[u8]) -> i32 = "jv_open"
+    fn readonly(path:[u8]) -> i32 = "jv_readonly"
+    fn backup(path:[u8]) -> i32 = "jv_backup"
+    fn close() = "jv_close"
+    fn script(sql:[u8]) -> i32 = "jv_script"
+    fn query(sql:[u8],args:[u8]) = "jv_query"
+    fn size() -> u64 = "jv_size"
+    fn take(mut buf:[u8]) = "jv_take"
+    fn digest(x:[u8]) = "jv_digest"
+    fn token() = "jv_token"
+    fn uuid() = "jv_uuid"
+    fn now() -> u64 = "jv_now"
+    fn legacy_md5(s:[u8]) = "jv_md5"
+    fn escape(s:[u8]) = "jv_escape"
+    fn account() -> i32 = "jv_account"
+    fn save_account(data:[u8]) -> i32 = "jv_save_account"
+    fn prompt(which:u32) = "jv_prompt"
+    fn seal(der:[u8],value:[u8]) = "jv_seal"
+    fn fetch(url:[u8], headers:[u8], body:[u8]) -> i32 = "jv_fetch"
+    fn inflate(input:[u8],zstd:bool) = "jv_inflate"
+    fn sleep_ms(n:u32) = "jv_sleep"
+}
+
+priv fn bytes() -> Vec<u8> needs {System} {
+    let data: Vec<u8> = []
+    data.resize_u8(System.size(),0)
+    System.take(mut data)
+    data
+}
+
+priv fn result() -> str needs {System} { std.text.from_utf8_lossy(bytes()) }
+priv fn uuid() -> str needs {System} { System.uuid()
+    result() }
+priv fn secret() -> str needs {System} { System.token()
+    result() }
+priv fn sha(value:str) -> str needs {System} { System.digest(value)
+    result() }
+
+priv fn sql(statement:str,args:Vec<str>) -> str needs {System} {
+    System.query(statement,std.json.encode(args))
+    result()
+}
+
+priv fn setup() -> bool needs {System,std.sys.Fs} {
+    for file in ["../migrations/001_core.sql","../migrations/002_reminders.sql","server/schema.sql"] {
+        let ddl = resource(file)
+        if ddl.len()==0 || System.script(ddl) != 1 { return false }
+    }
+    true
+}
+
+priv fn get(key:str) -> str needs {System} {
+    sql("SELECT value FROM blood_settings WHERE key=?",[key.clone()])
+}
+priv fn put(key:str,value:str) needs {System} {
+    let _ = sql("INSERT INTO blood_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[key.clone(),value.clone()])
+}
+
+test "transactions roll back on a failed statement and bind literal text" {
+    provide {System,std.sys.Host} {
+        assert System.open(":memory:") == 1
+        defer System.close()
+        assert setup()
+        assert sql("SELECT ?1",["O'Reilly"]) == "O'Reilly"
+        assert sha("test").len() == 64
+        assert uuid().len() == 36 && secret().len() == 64
+        assert System.script("BEGIN IMMEDIATE") == 1
+        let _ = sql("INSERT INTO list_meta VALUES (1,1)",[])
+        assert System.script("COMMIT") == 0
+    }
+}

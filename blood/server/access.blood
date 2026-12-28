@@ -1,0 +1,86 @@
+namespace server
+
+priv fn json(code:u16, content:str) -> http.Response {
+    http.Response.text(code,content.clone()).with_content_type("application/json")
+}
+
+priv fn parse(s:str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+priv fn quote(s:str) -> str { std.json.encode(s) }
+priv fn env(k:str) -> str needs {std.sys.Env} { std.sys.Env.var(k) ?? "" }
+priv fn database() -> str needs {std.sys.Env} {
+    let path = env("JARVIS_DB")
+    if path.is_empty() { "../.local/native/house.sqlite" } else { path }
+}
+priv fn now() -> str needs {System} {
+    sql("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[])
+}
+priv fn begin() -> bool needs {System} { System.script("BEGIN IMMEDIATE") == 1 }
+priv fn commit() -> bool needs {System} { System.script("COMMIT") == 1 }
+priv fn role(tv:bool) -> str { if tv { "display" } else { "controller" } }
+priv fn cookie(tv:bool) -> str { "jarvis_${role(tv)}_session" }
+
+priv fn issue(name:str,tv:bool) -> str needs {System} {
+    if name.trim().is_empty() || name.len()>100 || !begin() { return "" }
+    let code = secret()
+    let _ = sql("INSERT INTO pairing_codes(id,code_hash,device_name,role,created_at,expires_at) VALUES(?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now','+300 seconds'))",
+        [uuid(),sha(code),name.clone(),role(tv),now()])
+    if commit() { code } else { "" }
+}
+
+priv fn redeem(code:str,tv:bool) -> str needs {System} {
+    if !begin() { return "" }
+    let _ = sql("DELETE FROM blood_failures WHERE at < unixepoch()-60",[])
+    if sql("SELECT count(*) >= 10 FROM blood_failures",[]) != "0" { return "" }
+    let id = uuid()
+    let token = secret()
+    let ts = now()
+    let key = sha(code.trim())
+    let matched = sql("INSERT INTO devices(id,name,role,session_token_hash,created_at) SELECT ?,device_name,role,?,? FROM pairing_codes WHERE code_hash=? AND role=? AND used_at IS NULL AND julianday(expires_at)>julianday('now') RETURNING id",
+        [id.clone(),sha(token),ts.clone(),key.clone(),role(tv)])
+    if matched != id {
+        let _ = sql("INSERT INTO blood_failures VALUES(unixepoch())",[])
+        let _ = commit()
+        return ""
+    }
+    let _ = sql("UPDATE pairing_codes SET used_at=?,device_id=? WHERE code_hash=?",[ts,id,key])
+    if commit() { token } else { "" }
+}
+
+priv fn identify(token:str,tv:bool) -> str needs {System} {
+    if token.is_empty() || token.len()>128 { return "" }
+    sql("SELECT id FROM devices WHERE session_token_hash=? AND role=? AND revoked_at IS NULL",[sha(token),role(tv)])
+}
+
+priv fn device(req:http.Request,tv:bool,cookie_name:str) -> str needs {System} {
+    let prefix = "$cookie_name="
+    for piece in (req.header("cookie") ?? "").split(";") {
+        let p = piece.trim()
+        if p.starts_with(prefix) { return identify(p[prefix.len()..p.len()],tv) }
+    }
+    ""
+}
+
+priv fn revoke(id:str) -> bool needs {System} {
+    sql("UPDATE devices SET revoked_at=?,session_token_hash=NULL WHERE id=? AND revoked_at IS NULL RETURNING id",[now(),id.clone()]) == id && !id.is_empty()
+}
+
+priv fn pair(data:std.json.Value,tv:bool,cookie_name:str) -> http.Response needs {System} {
+    let token = redeem(core.text(data,"code"),tv)
+    if token.is_empty() { return http.Response.empty(401) }
+    json(200,"{}").with_header("Set-Cookie","$cookie_name=$token; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
+}
+
+test "single use role restricted pairing and revocation" {
+    provide {System,std.sys.Host} {
+        assert System.open(":memory:") == 1
+        defer System.close()
+        assert setup()
+        let code = issue("Phone",false)
+        assert !code.is_empty() && redeem(code,true).is_empty()
+        let token = redeem(code,false)
+        let id = identify(token,false)
+        assert !id.is_empty() && identify(token,true).is_empty()
+        assert redeem(code,false).is_empty()
+        assert revoke(id) && identify(token,false).is_empty()
+    }
+}

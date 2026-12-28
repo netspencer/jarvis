@@ -1,0 +1,72 @@
+namespace ecovacs
+
+pub struct Route {
+    pub points:str = ""
+    pub count:u64 = 0
+    pub active:bool = false
+}
+
+pub fn position(data:std.json.Value,key:str,angle:u64) -> str {
+    let p=smarthome.field(data,key)
+    if p.is_array() { p=p.at(0) ?? .Null }
+    if smarthome.num(p,"invalid")!=0 { return "null" }
+    let .Some(x) = smarthome.field(p,"x").as_i64() else { return "null" }
+    let .Some(y) = smarthome.field(p,"y").as_i64() else { return "null" }
+    let (a,b)=xy(x.to_f64()/50.0,y.to_f64()/50.0,angle)
+    "[${decimal(a)},${decimal(b)}]"
+}
+
+priv fn signed(lo:u8,hi:u8) -> f64 {
+    let n=lo.to_i64()+hi.to_i64()*256
+    (if n>32767 {n-65536} else {n}).to_f64()
+}
+
+pub fn extend_trace(mut route:Route,data:[u8],angle:u64) -> bool {
+    if data.len()==0 || data.len()%5!=0 || route.count+data.len()/5>20000 { return false }
+    for i in 0..data.len()/5 {
+        let p=i*5
+        let (x,y)=xy(signed(data[p],data[p+1])/5.0,signed(data[p+2],data[p+3])/5.0,angle)
+        if route.count!=0 { route.points.push(",") }
+        route.points.push("[${decimal(x)},${decimal(y)},${data[p+4]<128}]")
+        route.count+=1
+    }
+    true
+}
+
+pub fn integer(x:std.json.Value) -> u64 {
+    x.as_u64() ?? (std.num.parse_u64(x.as_str() ?? "") ?? 999999)
+}
+
+pub fn work(charge:std.json.Value,reading:std.json.Value) -> (str,str) {
+    let robot=smarthome.text(smarthome.field(reading,"robotState"),"state")
+    let station=smarthome.text(smarthome.field(reading,"stationState"),"state")
+    let (state,label)=match station {
+        "goCharging" | "goEmptying" => ("returning","idle")
+        "washing" => ("docked","washing_mop")
+        "drying" => ("docked","drying_mop")
+        "emptying" => ("docked","emptying_dustbin")
+        "idle" => {
+            if robot=="cleaning" { ("cleaning","idle") }
+            else if robot=="paused" { ("paused","idle") }
+            else if robot=="idle" && smarthome.num(charge,"isCharging")==1 { ("docked","idle") }
+            else if robot=="idle" && smarthome.field(charge,"isCharging").is_number() { ("idle","idle") }
+            else { ("unknown","idle") }
+        }
+        _ => ("unavailable","unknown")
+    }
+    if smarthome.num(reading,"paused")==1 && state!="unavailable" { ("paused",label) } else { (state,label) }
+}
+
+pub fn vacuum(battery:std.json.Value,charge:std.json.Value,reading:std.json.Value) -> smarthome.Vacuum {
+    let (state,station)=work(charge,reading)
+    smarthome.Vacuum {state:state,station:station,battery:smarthome.battery(smarthome.field(battery,"value"))}
+}
+
+test "T90S little-endian signed coordinates preserve discontinuities" {
+    let route=Route {}
+    assert extend_trace(mut route,[5,0,251,255,0,10,0,0,0,128],90)
+    assert route.points=="[-1,1,true],[0,2,false]"
+    assert !extend_trace(mut route,[0],0)
+    let (state,station)=work(.Null,std.json.Value.parse(r#"{"stationState":{"state":"washing"}}"#)?)
+    assert state=="docked" && station=="washing_mop"
+}
