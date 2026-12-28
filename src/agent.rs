@@ -2,8 +2,9 @@ use crate::auth::DeviceRecord;
 use crate::clock::Clock;
 use crate::config::{Config, Profile};
 use crate::display::detect_room_reference;
+use crate::household::Household;
 use crate::store::OperationReceipt;
-use crate::tools::{available_tool_definitions, execute_tool_call, ToolExecError, ToolRuntime};
+use crate::tools::{available_tool_definitions, execute_tool_call, ToolExecError};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use rig::completion::{CompletionModel, CompletionRequest, ToolDefinition};
@@ -656,7 +657,7 @@ pub fn build_system_prompt(timezone: &str, home_scene_name: Option<&str>) -> Str
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn(
     model: &Arc<dyn AgentModel>,
-    runtime: &ToolRuntime,
+    runtime: &Household,
     session_memory: &SessionMemory,
     caller: &DeviceRecord,
     turn_id: &str,

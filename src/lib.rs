@@ -6,6 +6,7 @@ pub mod config;
 pub mod display;
 pub mod groceries;
 pub mod home;
+pub mod household;
 pub mod reminders;
 pub mod server;
 pub mod store;

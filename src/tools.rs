@@ -1,9 +1,9 @@
 use crate::auth::{DeviceRecord, DeviceRole};
-use crate::display::{manual_route_prompt, DisplayHub, ShowGroceriesOutcome};
 use crate::groceries::{self, normalize_item_name, GroceryItem};
-use crate::home::{HomeClient, HomeError};
+use crate::household::{
+    execute_display_dismiss, execute_display_show_groceries, execute_home_activate_scene, Household,
+};
 use crate::reminders::{self, normalize_reminder_title, ReminderTimeError};
-use crate::server::ControllerHub;
 use crate::store::{
     canonical_payload_hash, format_utc, OperationReceipt, ReceiptContext, ReminderItem, Store,
     StoreError,
@@ -11,9 +11,7 @@ use crate::store::{
 use rig::completion::ToolDefinition;
 use rig::tool::Tool;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use thiserror::Error;
-use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogicalTool {
@@ -81,25 +79,6 @@ impl LogicalTool {
             _ => return None,
         };
         Some(tool)
-    }
-}
-
-/// Shared runtime dependencies supplied exclusively by Rust (never from model arguments).
-#[derive(Clone)]
-pub struct ToolRuntime {
-    pub store: Store,
-    pub display: Arc<DisplayHub>,
-    pub controller_hub: Arc<ControllerHub>,
-    pub home_client: Option<Arc<dyn HomeClient>>,
-    pub timezone: String,
-}
-
-impl std::fmt::Debug for ToolRuntime {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ToolRuntime")
-            .field("home_enabled", &self.home_client.is_some())
-            .field("timezone", &self.timezone)
-            .finish()
     }
 }
 
@@ -339,7 +318,7 @@ struct HomeActivateSceneArgs {
 /// Execute a validated tool call using the exact same Rust handlers as `/api/commands` (KTD3).
 /// Caller identity, role, turn/request IDs, and authorization are always supplied by Rust.
 pub async fn execute_tool_call(
-    runtime: &ToolRuntime,
+    runtime: &Household,
     caller: &DeviceRecord,
     provider_tool_name: &str,
     raw_arguments: &str,
@@ -446,15 +425,7 @@ pub async fn execute_tool_call(
             )
             .await?;
 
-            if outcome.mutated {
-                runtime
-                    .controller_hub
-                    .broadcast_groceries(outcome.revision, outcome.items.clone());
-                runtime
-                    .display
-                    .on_groceries_committed(outcome.revision, &outcome.items)
-                    .await;
-            }
+            runtime.publish_groceries(&outcome).await;
 
             let summary = outcome.receipt.message.clone();
             let model_result = serde_json::to_value(&outcome.receipt).unwrap_or_default();
@@ -546,15 +517,7 @@ pub async fn execute_tool_call(
             )
             .await?;
 
-            if outcome.mutated {
-                runtime
-                    .controller_hub
-                    .broadcast_groceries(outcome.revision, outcome.items.clone());
-                runtime
-                    .display
-                    .on_groceries_committed(outcome.revision, &outcome.items)
-                    .await;
-            }
+            runtime.publish_groceries(&outcome).await;
 
             let summary = outcome.receipt.message.clone();
             let model_result = serde_json::to_value(&outcome.receipt).unwrap_or_default();
@@ -728,11 +691,7 @@ pub async fn execute_tool_call(
             )
             .await?;
 
-            if outcome.mutated {
-                runtime
-                    .controller_hub
-                    .broadcast_reminders(outcome.reminders.clone());
-            }
+            runtime.publish_reminders(&outcome);
 
             let summary = outcome.receipt.message.clone();
             let model_result = serde_json::to_value(&outcome.receipt).unwrap_or_default();
@@ -788,11 +747,7 @@ pub async fn execute_tool_call(
             )
             .await?;
 
-            if outcome.mutated {
-                runtime
-                    .controller_hub
-                    .broadcast_reminders(outcome.reminders.clone());
-            }
+            runtime.publish_reminders(&outcome);
 
             let summary = outcome.receipt.message.clone();
             let model_result = serde_json::to_value(&outcome.receipt).unwrap_or_default();
@@ -848,11 +803,7 @@ pub async fn execute_tool_call(
             )
             .await?;
 
-            if outcome.mutated {
-                runtime
-                    .controller_hub
-                    .broadcast_reminders(outcome.reminders.clone());
-            }
+            runtime.publish_reminders(&outcome);
 
             let summary = outcome.receipt.message.clone();
             let model_result = serde_json::to_value(&outcome.receipt).unwrap_or_default();
@@ -899,183 +850,6 @@ pub async fn execute_tool_call(
             })
         }
     }
-}
-
-/// Shared Rust handler for `display.show_groceries` (used by both `/api/commands` and agent tools).
-pub async fn execute_display_show_groceries(
-    runtime: &ToolRuntime,
-    caller_device_id: &str,
-    ctx: ReceiptContext,
-    payload_hash: &str,
-    room: Option<&str>,
-) -> Result<OperationReceipt, StoreError> {
-    if let Some(existing) = runtime
-        .store
-        .check_context_idempotency(caller_device_id, &ctx, payload_hash)
-        .await?
-    {
-        return Ok(existing);
-    }
-
-    let list = groceries::list_groceries(&runtime.store).await?;
-
-    let (status, message) = if let Some(room_name) = room.map(str::trim).filter(|s| !s.is_empty()) {
-        (
-            "display_unavailable".to_string(),
-            manual_route_prompt(room_name),
-        )
-    } else {
-        match runtime
-            .display
-            .show_groceries(list.revision, &list.items)
-            .await
-        {
-            ShowGroceriesOutcome::Confirmed => (
-                "ok".to_string(),
-                "Showing groceries on the Mac display.".to_string(),
-            ),
-            ShowGroceriesOutcome::Unavailable => (
-                "display_unavailable".to_string(),
-                "The Mac display isn't ready.".to_string(),
-            ),
-            ShowGroceriesOutcome::Unconfirmed => (
-                "display_unconfirmed".to_string(),
-                "The Mac display did not confirm rendering in time.".to_string(),
-            ),
-        }
-    };
-
-    let request_id = match &ctx {
-        ReceiptContext::Direct { request_id } => request_id.clone(),
-        ReceiptContext::TurnStep {
-            turn_id,
-            step_index,
-            ..
-        } => format!("{turn_id}:{step_index}"),
-    };
-
-    let receipt = OperationReceipt {
-        receipt_id: Uuid::new_v4().to_string(),
-        request_id,
-        operation: "display.show_groceries".to_string(),
-        status,
-        message,
-        revision: list.revision,
-        item: None,
-        reminder: None,
-        undo_token: None,
-    };
-
-    runtime
-        .store
-        .record_context_receipt(caller_device_id, ctx, payload_hash, receipt)
-        .await
-}
-
-/// Shared Rust handler for `display.dismiss` (used by both `/api/commands` and agent tools).
-pub async fn execute_display_dismiss(
-    runtime: &ToolRuntime,
-    caller_device_id: &str,
-    ctx: ReceiptContext,
-    payload_hash: &str,
-) -> Result<OperationReceipt, StoreError> {
-    if let Some(existing) = runtime
-        .store
-        .check_context_idempotency(caller_device_id, &ctx, payload_hash)
-        .await?
-    {
-        return Ok(existing);
-    }
-
-    runtime.display.dismiss().await;
-    let revision = runtime.store.current_revision().await?;
-    let request_id = match &ctx {
-        ReceiptContext::Direct { request_id } => request_id.clone(),
-        ReceiptContext::TurnStep {
-            turn_id,
-            step_index,
-            ..
-        } => format!("{turn_id}:{step_index}"),
-    };
-
-    let receipt = OperationReceipt {
-        receipt_id: Uuid::new_v4().to_string(),
-        request_id,
-        operation: "display.dismiss".to_string(),
-        status: "ok".to_string(),
-        message: "Dismissed the Mac display.".to_string(),
-        revision,
-        item: None,
-        reminder: None,
-        undo_token: None,
-    };
-
-    runtime
-        .store
-        .record_context_receipt(caller_device_id, ctx, payload_hash, receipt)
-        .await
-}
-
-/// Shared Rust handler for `home.activate_scene` (used by both `/api/commands` and agent tools).
-pub async fn execute_home_activate_scene(
-    runtime: &ToolRuntime,
-    caller_device_id: &str,
-    ctx: ReceiptContext,
-    payload_hash: &str,
-    scene_name: &str,
-) -> Result<OperationReceipt, StoreError> {
-    let revision = runtime.store.current_revision().await?;
-    let request_id = match &ctx {
-        ReceiptContext::Direct { request_id } => request_id.clone(),
-        ReceiptContext::TurnStep {
-            turn_id,
-            step_index,
-            ..
-        } => format!("{turn_id}:{step_index}"),
-    };
-
-    // Commit before network I/O. If interrupted, replay must never send again.
-    let claim_id = Uuid::new_v4().to_string();
-    let mut receipt = runtime.store.record_context_receipt(
-        caller_device_id, ctx, payload_hash,
-        OperationReceipt {
-            receipt_id: claim_id.clone(),
-            request_id,
-            operation: "home.activate_scene".to_string(),
-            status: "uncertain".to_string(),
-            message: "Scene request in progress or interrupted. Check the lights before trying again.".to_string(),
-            revision,
-            item: None,
-            reminder: None,
-            undo_token: None,
-        },
-    ).await?;
-    if receipt.receipt_id != claim_id {
-        return Ok(receipt);
-    }
-
-    let (status, message) = match &runtime.home_client {
-        None => (
-            "disabled".to_string(),
-            "Home Assistant lighting scene is not configured.".to_string(),
-        ),
-        Some(client) => match client.activate_scene(scene_name).await {
-            Ok(result) => (
-                result.receipt_status().to_string(),
-                result.receipt_message(),
-            ),
-            Err(HomeError::UnknownEntity(msg)) => ("error".to_string(), msg),
-            Err(HomeError::NotConfigured) => (
-                "disabled".to_string(),
-                "Home Assistant lighting scene is not configured.".to_string(),
-            ),
-            Err(HomeError::InvalidConfig(msg)) => ("error".to_string(), msg),
-        },
-    };
-
-    receipt.status = status;
-    receipt.message = message;
-    runtime.store.finish_external_command(receipt).await
 }
 
 enum ItemResolution {
@@ -1231,7 +1005,7 @@ impl From<ToolExecError> for RigJarvisToolError {
 /// Rig `Tool` wrapper delegating directly to `execute_tool_call` so Rig agents
 /// and our bounded execution loop share one authoritative Rust tool layer.
 pub struct RigGroceriesAddTool {
-    pub runtime: ToolRuntime,
+    pub runtime: Household,
     pub caller: DeviceRecord,
     pub turn_id: String,
     pub step_index: i64,
@@ -1288,15 +1062,7 @@ impl Tool for RigGroceriesAddTool {
         )
         .await
         .map_err(|e| RigJarvisToolError(e.to_string()))?;
-        if outcome.mutated {
-            self.runtime
-                .controller_hub
-                .broadcast_groceries(outcome.revision, outcome.items.clone());
-            self.runtime
-                .display
-                .on_groceries_committed(outcome.revision, &outcome.items)
-                .await;
-        }
+        self.runtime.publish_groceries(&outcome).await;
         let summary = outcome.receipt.message.clone();
         let model_result = serde_json::to_value(&outcome.receipt).unwrap_or_default();
         Ok(ToolExecutionOutput {
@@ -1310,7 +1076,7 @@ impl Tool for RigGroceriesAddTool {
 }
 
 pub struct RigDisplayShowGroceriesTool {
-    pub runtime: ToolRuntime,
+    pub runtime: Household,
     pub caller: DeviceRecord,
     pub turn_id: String,
     pub step_index: i64,

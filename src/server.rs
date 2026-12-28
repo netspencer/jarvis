@@ -9,11 +9,11 @@ use crate::config::{Config, Profile};
 use crate::display::{DisplayClientMessage, DisplayHub, DisplayServerMessage, DisplayStatus};
 use crate::groceries::{self, GroceryItem};
 use crate::home::{self, HomeClient};
+use crate::household::{self, ControllerEvent, ControllerHub, Household};
 use crate::reminders::{self, ReminderTimeError};
 use crate::store::{
     canonical_payload_hash, OperationReceipt, ReceiptContext, ReminderItem, Store, StoreError,
 };
-use crate::tools::{self, ToolRuntime};
 use crate::turns::{StopTurnResponse, TurnError, TurnManager, TurnResponse};
 use crate::voice::{self, SttProvider, TtsProvider, ZeroizingAudio};
 use axum::body::Bytes;
@@ -46,62 +46,6 @@ pub struct Snapshot {
     pub last_receipt: Option<OperationReceipt>,
 }
 
-#[derive(Debug, Clone)]
-pub enum ControllerEvent {
-    GroceriesUpdated {
-        revision: u64,
-        groceries: Vec<GroceryItem>,
-    },
-    RemindersUpdated {
-        reminders: Vec<ReminderItem>,
-    },
-    DisplayStatus(DisplayStatus),
-    DeviceRevoked(String),
-}
-
-#[derive(Debug)]
-pub struct ControllerHub {
-    tx: broadcast::Sender<ControllerEvent>,
-}
-
-impl ControllerHub {
-    pub fn new() -> Self {
-        let (tx, _) = broadcast::channel(128);
-        Self { tx }
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<ControllerEvent> {
-        self.tx.subscribe()
-    }
-
-    pub fn broadcast_groceries(&self, revision: u64, groceries: Vec<GroceryItem>) {
-        let _ = self.tx.send(ControllerEvent::GroceriesUpdated {
-            revision,
-            groceries,
-        });
-    }
-
-    pub fn broadcast_reminders(&self, reminders: Vec<ReminderItem>) {
-        let _ = self
-            .tx
-            .send(ControllerEvent::RemindersUpdated { reminders });
-    }
-
-    pub fn broadcast_display_status(&self, status: DisplayStatus) {
-        let _ = self.tx.send(ControllerEvent::DisplayStatus(status));
-    }
-
-    pub fn notify_device_revoked(&self, device_id: String) {
-        let _ = self.tx.send(ControllerEvent::DeviceRevoked(device_id));
-    }
-}
-
-impl Default for ControllerHub {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Optional injectable providers for deterministic tests and custom wiring.
 #[derive(Default)]
 pub struct ServerProviders {
@@ -122,7 +66,7 @@ pub struct AppState {
     pub rate_limiter: Arc<RateLimiter>,
     pub control_origins: Arc<HashSet<String>>,
     pub display_origins: Arc<HashSet<String>>,
-    pub tool_runtime: ToolRuntime,
+    pub household: Household,
     pub turn_manager: Arc<TurnManager>,
     pub agent_model: Arc<dyn AgentModel>,
     pub stt_provider: Arc<dyn SttProvider>,
@@ -258,7 +202,7 @@ pub async fn spawn_servers_with_providers(
     let stt_provider = providers.stt_provider.unwrap_or(default_stt);
     let tts_provider = providers.tts_provider.unwrap_or(default_tts);
 
-    let tool_runtime = ToolRuntime {
+    let household = Household {
         store: store.clone(),
         display: display.clone(),
         controller_hub: controller_hub.clone(),
@@ -276,7 +220,7 @@ pub async fn spawn_servers_with_providers(
         rate_limiter,
         control_origins,
         display_origins,
-        tool_runtime,
+        household,
         turn_manager,
         agent_model,
         stt_provider,
@@ -753,15 +697,7 @@ async fn control_commands(
             )
             .await?;
 
-            if outcome.mutated {
-                state
-                    .controller_hub
-                    .broadcast_groceries(outcome.revision, outcome.items.clone());
-                state
-                    .display
-                    .on_groceries_committed(outcome.revision, &outcome.items)
-                    .await;
-            }
+            state.household.publish_groceries(&outcome).await;
             Ok(Json(outcome.receipt))
         }
         "groceries.set_checked" => {
@@ -778,15 +714,7 @@ async fn control_commands(
             )
             .await?;
 
-            if outcome.mutated {
-                state
-                    .controller_hub
-                    .broadcast_groceries(outcome.revision, outcome.items.clone());
-                state
-                    .display
-                    .on_groceries_committed(outcome.revision, &outcome.items)
-                    .await;
-            }
+            state.household.publish_groceries(&outcome).await;
             Ok(Json(outcome.receipt))
         }
         "groceries.undo" => {
@@ -804,21 +732,13 @@ async fn control_commands(
             )
             .await?;
 
-            if outcome.mutated {
-                state
-                    .controller_hub
-                    .broadcast_groceries(outcome.revision, outcome.items.clone());
-                state
-                    .display
-                    .on_groceries_committed(outcome.revision, &outcome.items)
-                    .await;
-            }
+            state.household.publish_groceries(&outcome).await;
             Ok(Json(outcome.receipt))
         }
         "display.show_groceries" => {
             let parsed: ShowGroceriesArgs = serde_json::from_value(args).unwrap_or_default();
-            let saved = tools::execute_display_show_groceries(
-                &state.tool_runtime,
+            let saved = household::execute_display_show_groceries(
+                &state.household,
                 &device.id,
                 ctx,
                 &payload_hash,
@@ -828,9 +748,13 @@ async fn control_commands(
             Ok(Json(saved))
         }
         "display.dismiss" => {
-            let saved =
-                tools::execute_display_dismiss(&state.tool_runtime, &device.id, ctx, &payload_hash)
-                    .await?;
+            let saved = household::execute_display_dismiss(
+                &state.household,
+                &device.id,
+                ctx,
+                &payload_hash,
+            )
+            .await?;
             Ok(Json(saved))
         }
         "reminders.create" => {
@@ -866,11 +790,7 @@ async fn control_commands(
             )
             .await?;
 
-            if outcome.mutated {
-                state
-                    .controller_hub
-                    .broadcast_reminders(outcome.reminders.clone());
-            }
+            state.household.publish_reminders(&outcome);
             Ok(Json(outcome.receipt))
         }
         "reminders.acknowledge" => {
@@ -886,11 +806,7 @@ async fn control_commands(
             )
             .await?;
 
-            if outcome.mutated {
-                state
-                    .controller_hub
-                    .broadcast_reminders(outcome.reminders.clone());
-            }
+            state.household.publish_reminders(&outcome);
             Ok(Json(outcome.receipt))
         }
         "reminders.cancel" => {
@@ -906,19 +822,15 @@ async fn control_commands(
             )
             .await?;
 
-            if outcome.mutated {
-                state
-                    .controller_hub
-                    .broadcast_reminders(outcome.reminders.clone());
-            }
+            state.household.publish_reminders(&outcome);
             Ok(Json(outcome.receipt))
         }
         "home.activate_scene" => {
             let parsed: ActivateSceneArgs = serde_json::from_value(args).map_err(|e| {
                 ApiError::new(StatusCode::BAD_REQUEST, format!("invalid args: {e}"))
             })?;
-            let saved = tools::execute_home_activate_scene(
-                &state.tool_runtime,
+            let saved = household::execute_home_activate_scene(
+                &state.household,
                 &device.id,
                 ctx,
                 &payload_hash,
@@ -1043,7 +955,7 @@ async fn control_post_turns(
                 &state.agent_model,
                 &state.stt_provider,
                 &state.tts_provider,
-                &state.tool_runtime,
+                &state.household,
                 &device,
                 &turn_id,
                 audio,
@@ -1062,7 +974,7 @@ async fn control_post_turns(
             .execute_text_turn(
                 &state.store,
                 &state.agent_model,
-                &state.tool_runtime,
+                &state.household,
                 &device,
                 &parsed.turn_id,
                 &parsed.text,

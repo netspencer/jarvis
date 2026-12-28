@@ -3,10 +3,10 @@ use crate::agent::{
 };
 use crate::auth::DeviceRecord;
 use crate::clock::Clock;
+use crate::household::Household;
 use crate::store::{
     format_utc, map_tokio_rusqlite_store_error, sha256_hex, OperationReceipt, Store, StoreError,
 };
-use crate::tools::ToolRuntime;
 use crate::voice::{SttProvider, TtsProvider, VoiceError, ZeroizingAudio};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use rusqlite::OptionalExtension;
@@ -126,7 +126,7 @@ impl TurnManager {
         &self,
         store: &Store,
         model: &Arc<dyn AgentModel>,
-        runtime: &ToolRuntime,
+        runtime: &Household,
         caller: &DeviceRecord,
         turn_id: &str,
         text: &str,
@@ -231,7 +231,7 @@ impl TurnManager {
         model: &Arc<dyn AgentModel>,
         stt: &Arc<dyn SttProvider>,
         tts: &Arc<dyn TtsProvider>,
-        runtime: &ToolRuntime,
+        runtime: &Household,
         caller: &DeviceRecord,
         turn_id: &str,
         mut audio: ZeroizingAudio,
@@ -1047,7 +1047,7 @@ mod tests {
     use crate::clock::FakeClock;
     use crate::display::DisplayHub;
     use crate::groceries;
-    use crate::server::ControllerHub;
+    use crate::household::ControllerHub;
     use crate::voice::{FakeSttProvider, FakeTtsProvider};
     use chrono::TimeZone;
     use tempfile::TempDir;
@@ -1056,7 +1056,7 @@ mod tests {
         TempDir,
         Arc<FakeClock>,
         Store,
-        ToolRuntime,
+        Household,
         Arc<TurnManager>,
         DeviceRecord,
         DeviceRecord,
@@ -1090,7 +1090,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let runtime = ToolRuntime {
+        let runtime = Household {
             store: store.clone(),
             display: Arc::new(DisplayHub::new(clock.clone(), 500)),
             controller_hub: Arc::new(ControllerHub::new()),
