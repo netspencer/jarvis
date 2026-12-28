@@ -121,6 +121,7 @@ priv fn command(who:str,cmd:std.json.Value) -> str needs {System,std.sys.Env} {
     let rid = uuid()
     let r = if op.starts_with("groceries.") { grocery(op,args,rid,who) }
         else if op.starts_with("reminders.") { reminder(op,args,who) }
+        else if op=="vacuum.clean_room" { queue_room(args,rid) }
         else { reject("Command unavailable.") }
     let body = receipt(who,key,op,hash,rid,r)
     if commit() { body } else { "" }

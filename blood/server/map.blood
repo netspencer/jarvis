@@ -1,0 +1,149 @@
+namespace server
+
+priv struct Bounds {
+    west:f64 = 100000.0
+    north:f64 = 100000.0
+    east:f64 = -100000.0
+    south:f64 = -100000.0
+}
+priv struct Plan {
+    revision:str = ""
+    rooms:str = "[]"
+    bounds:str = ""
+    angle:u64 = 0
+}
+
+priv fn xy(x:f64,y:f64,angle:u64) -> (f64,f64) {
+    match angle {
+        90 => (y,x)
+        180 => (-x,y)
+        270 => (-y,-x)
+        _ => (x,-y)
+    }
+}
+priv fn decimal(n:f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s,if n.abs()<0.0005 {0.0} else {n},3)
+    s
+}
+priv fn number(s:str) -> f64 { std.num.parse_f64(s) ?? 10000000.0 }
+priv fn entry(v:std.json.Value,i:u64) -> str {
+    let x = v.at(i) ?? .Null
+    x.as_str() ?? x.encode()
+}
+
+// Preserve the legacy model key by using the same compact relative SVG commands.
+priv fn polygon(spec:str,angle:u64,mut box:Bounds) -> str {
+    let segments = spec.split(";")
+    let path = ""
+    let prev = ""
+    let last_x = 0.0
+    let last_y = 0.0
+    let count:u64 = 0
+    for j in 1..segments.len() {
+        let pair = segments[j].split(",")
+        if pair.len()<2 { continue }
+        let (x,y) = xy(number(pair[0])/50.0,number(pair[1])/50.0,angle)
+        if !(x.abs()<100000.0 && y.abs()<100000.0) { return "" }
+        box.west = std.num.min(box.west,x)
+        box.north = std.num.min(box.north,y)
+        box.east = std.num.max(box.east,x)
+        box.south = std.num.max(box.south,y)
+        let dx = ((x-last_x)*1000.0).round()/1000.0
+        let dy = ((y-last_y)*1000.0).round()/1000.0
+        last_x=x
+        last_y=y
+        if count>0 && dx==0.0 && dy==0.0 { continue }
+        let op = if count==0 {"M"} else if dx==0.0 {"v"} else if dy==0.0 {"h"} else {"l"}
+        if op!=prev { path.push(op) }
+        else if (if op=="v" {dy} else {dx})>=0.0 { path.push(" ") }
+        if op!="v" { path.push(decimal(dx)) }
+        if op!="h" {
+            if op!="v" && dy>=0.0 { path.push(" ") }
+            path.push(decimal(dy))
+        }
+        prev=op.clone()
+        count+=1
+    }
+    if count<3 { "" } else { "${path}z" }
+}
+
+priv fn floor_plan(mid:str,angle:u64,layers:std.json.Value,subsets:std.json.Value) -> Plan needs {System} {
+    if subsets.len()==0 || subsets.len()>128 || !(angle==0 || angle==90 || angle==180 || angle==270) { return Plan {} }
+    let rooms = ""
+    let ids:Map<str,bool> = Map.new()
+    let bounds = Bounds {}
+    let found:u64 = 0
+    for i in 0..layers.len() {
+        let layer = layers.at(i) ?? .Null
+        let kind = entry(layer,0)
+        if kind!="1" && kind!="2" { continue }
+        for j in 1..layer.len() {
+            let row = entry(layer,j)
+            if row.is_empty() { continue }
+            if kind=="1" {
+                let _ = polygon(row,angle,mut bounds)
+                continue
+            }
+            let key = row.split(";")[0]
+            let id = std.num.parse_u64(key) ?? 4294967296
+            if id>4294967295 { return Plan {} }
+            if (ids.get(key) ?? false) { return Plan {} }
+            ids.insert(key.clone(),true)
+            let name = ""
+            let matches:u64 = 0
+            for k in 0..subsets.len() {
+                let sub = subsets.at(k) ?? .Null
+                if entry(sub,0)==key && sub.len()>=10 && sub.len()<=12 {
+                    name=entry(sub,1).trim()
+                    matches+=1
+                }
+            }
+            if matches!=1 { return Plan {} }
+            let ignored = Bounds {}
+            let d = polygon(row,angle,mut ignored)
+            if d.is_empty() { return Plan {} }
+            if name.is_empty() { name="Room $id" }
+            if found>0 { rooms.push(", ") }
+            rooms.push("{\"id\": $id, \"name\": ${quote(name)}, \"path\": ${quote(d)}}")
+            found+=1
+        }
+    }
+    if found!=subsets.len() || bounds.east<=bounds.west || bounds.south<=bounds.north { return Plan {} }
+    let west=bounds.west.round()
+    let north=bounds.north.round()
+    let view="${decimal(west)} ${decimal(north)} ${decimal(bounds.east.round()-west)} ${decimal(bounds.south.round()-north)}"
+    let list="[$rooms]"
+    Plan {rooms:list.clone(),bounds:view,angle:angle,revision:sha("[${quote(mid)}, $list]")}
+}
+
+priv fn load_plan(bot:Bot) -> Plan needs {System} {
+    let maps = core.field(observe(bot,"getCachedMapInfo",""),"info")
+    let mid = ""
+    let angle:u64 = 0
+    for i in 0..maps.len() {
+        let m = maps.at(i) ?? .Null
+        if core.num(m,"using")==1 && core.text(m,"mid")!="0" {
+            if !mid.is_empty() { return Plan {} }
+            mid=core.text(m,"mid")
+            angle=core.num(m,"angle")
+        }
+    }
+    if mid.is_empty() { return Plan {} }
+    let info = observe(bot,"getMapInfo_V2","{\"mid\":${quote(mid)},\"type\":\"0\"}")
+    let rooms = observe(bot,"getMapSet_V2","{\"mid\":${quote(mid)},\"type\":\"ar\"}")
+    if core.text(info,"mid")!=mid || core.text(rooms,"mid")!=mid || core.text(rooms,"type")!="ar" { return Plan {} }
+    let layers = std.json.Value.parse_bytes(unzip(core.text(info,"info"))) ?? .Null
+    let subsets = std.json.Value.parse_bytes(unzip(core.text(rooms,"subsets"))) ?? .Null
+    floor_plan(mid,angle,layers,subsets)
+}
+
+test "layout requires a one to one match between room identities and polygons" {
+    provide {System} {
+        let layers=parse(r#"[["1","1;0,0;50,50;50,0;"],["2","4;0,0;50,0;50,50;"]]"#)
+        let sub=parse(r#"[["4","Study",0,0,0,0,0,0,0,0]]"#)
+        let plan=floor_plan("a",0,layers,sub)
+        assert plan.rooms.contains("M0 0h1v-1z") && plan.bounds=="0 -1 1 1"
+        assert floor_plan("a",0,layers,.Null).revision.is_empty()
+    }
+}

@@ -47,6 +47,13 @@ priv fn setup() -> bool needs {System,std.sys.Fs} {
     true
 }
 
+priv fn get(key:str) -> str needs {System} {
+    sql("SELECT value FROM blood_settings WHERE key=?",[key.clone()])
+}
+priv fn put(key:str,value:str) needs {System} {
+    let _ = sql("INSERT INTO blood_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[key.clone(),value.clone()])
+}
+
 test "transactions roll back on a failed statement and bind literal text" {
     provide {System,std.sys.Host} {
         assert System.open(":memory:") == 1

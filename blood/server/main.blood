@@ -136,6 +136,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
                 "devices" => std.sys.Stdio.write_out(sql("SELECT json_group_array(json_object('id',id,'name',name,'role',role,'revoked',revoked_at)) FROM devices",[]))?
                 "revoke" => std.sys.Stdio.write_out("Revoked ${revoke(arg)}\n")?
                 "schedule" => schedule()
+                "watch" => watch()?
                 _ => std.sys.Stdio.write_out("Expected serve, probe, pair NAME, display-code NAME, devices, revoke ID or schedule.\n")?
             }
             return

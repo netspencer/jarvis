@@ -1,0 +1,119 @@
+namespace server
+
+priv struct Route {
+    points:str = ""
+    count:u64 = 0
+    active:bool = false
+}
+
+priv fn position(data:std.json.Value,key:str,angle:u64) -> str {
+    let p=core.field(data,key)
+    if p.is_array() { p=p.at(0) ?? .Null }
+    if core.num(p,"invalid")!=0 { return "null" }
+    let .Some(x) = core.field(p,"x").as_i64() else { return "null" }
+    let .Some(y) = core.field(p,"y").as_i64() else { return "null" }
+    let (a,b)=xy(x.to_f64()/50.0,y.to_f64()/50.0,angle)
+    "[${decimal(a)},${decimal(b)}]"
+}
+
+priv fn signed(lo:u8,hi:u8) -> f64 {
+    let n=lo.to_i64()+hi.to_i64()*256
+    (if n>32767 {n-65536} else {n}).to_f64()
+}
+
+priv fn extend_trace(mut route:Route,data:[u8],angle:u64) -> bool {
+    if data.len()==0 || data.len()%5!=0 || route.count+data.len()/5>20000 { return false }
+    for i in 0..data.len()/5 {
+        let p=i*5
+        let (x,y)=xy(signed(data[p],data[p+1])/5.0,signed(data[p+2],data[p+3])/5.0,angle)
+        if route.count!=0 { route.points.push(",") }
+        route.points.push("[${decimal(x)},${decimal(y)},${data[p+4]<128}]")
+        route.count+=1
+    }
+    true
+}
+
+priv fn integer(x:std.json.Value) -> u64 {
+    x.as_u64() ?? (std.num.parse_u64(x.as_str() ?? "") ?? 999999)
+}
+
+priv fn trace_batch(mut route:Route,bot:Bot,angle:u64) needs {System} {
+    for _ in 0..12 {
+        let packet=observe(bot,"getMapTrace","{\"pointCount\":200,\"traceStart\":${route.count}}")
+        let total=integer(core.field(packet,"totalCount"))
+        if total>20000 || total<=route.count || integer(core.field(packet,"traceStart"))!=route.count { return }
+        let data=unzip(core.text(packet,"traceValue"))
+        if data.len()/5>total-route.count || !extend_trace(mut route,data,angle) || route.count>=total { return }
+    }
+}
+
+priv fn archive(route:Route,revision:str) needs {System} {
+    if route.count<2 { return }
+    let routes=parse(get("history"))
+    let history="[{\"revision\":${quote(revision)},\"saved_at\":${System.now()},\"points\":[${route.points}]}"
+    let kept:u64=1
+    for i in 0..routes.len() {
+        let .Some(entry) = routes.at_view(i) else { break }
+        if i==0 && core.text(entry,"revision")==revision {
+            let previous=core.field(entry,"points")
+            let old=previous.encode()
+            if old=="[${route.points}]" { return }
+            if previous.len()>=20 && route.points.starts_with(old[1..old.len()-1]) { continue }
+        }
+        history.push(",${entry.encode()}")
+        kept+=1
+        if kept==10 { break }
+    }
+    put("history","$history]")
+}
+
+priv fn work(charge:std.json.Value,reading:std.json.Value) -> (str,str) {
+    let robot=core.text(core.field(reading,"robotState"),"state")
+    let station=core.text(core.field(reading,"stationState"),"state")
+    match station {
+        "goCharging" | "goEmptying" => ("returning","idle")
+        "washing" => ("docked","washing_mop")
+        "drying" => ("docked","drying_mop")
+        "emptying" => ("docked","emptying_dustbin")
+        "idle" => {
+            if robot=="cleaning" { ("cleaning","idle") }
+            else if robot=="paused" { ("paused","idle") }
+            else if robot=="idle" && core.num(charge,"isCharging")==1 { ("docked","idle") }
+            else if robot=="idle" && core.field(charge,"isCharging").is_number() { ("idle","idle") }
+            else { ("unknown","idle") }
+        }
+        _ => ("unavailable","unknown")
+    }
+}
+priv fn read_work(bot:Bot) -> (str,str) needs {System} {
+    let charge=observe(bot,"getChargeState","")
+    work(charge,observe(bot,"getWorkState",""))
+}
+
+priv fn sample(bot:Bot,plan:Plan,mut route:Route) -> bool needs {System} {
+    let battery=core.field(observe(bot,"getBattery",""),"value")
+    let level=if (battery.as_u64() ?? 101)<=100 { battery.encode() } else { "null" }
+    let (state,station)=read_work(bot)
+    let at=System.now()
+    let active=state=="cleaning" || state=="paused" || state=="returning"
+    let ended=route.active && (state=="idle" || state=="docked")
+    if active && !route.active { route=Route {active:true} }
+    let pos=observe(bot,"getPos",r#"["chargePos","deebotPos"]"#)
+    let robot=position(pos,"deebotPos",plan.angle)
+    let dock=position(pos,"chargePos",plan.angle)
+    if !plan.revision.is_empty() && (active || ended || route.count==0) { trace_batch(mut route,bot,plan.angle) }
+    if ended { route.active=false
+        archive(route,plan.revision) }
+    let tracking="{\"revision\":${quote(plan.revision)},\"robot\":$robot,\"dock\":$dock,\"points\":[${route.points}]}"
+    put("status","{\"battery\":$level,\"state\":\"$state\",\"station\":\"$station\",\"observed_at\":$at,\"tracking\":$tracking}")
+    state!="unavailable"
+}
+
+test "T90S little-endian signed coordinates preserve discontinuities" {
+    let route=Route {}
+    assert extend_trace(mut route,[5,0,251,255,0,10,0,0,0,128],90)
+    assert route.points=="[-1,1,true],[0,2,false]"
+    assert !extend_trace(mut route,[0],0)
+    let (state,station)=work(.Null,parse(r#"{"stationState":{"state":"washing"}}"#))
+    assert state=="docked" && station=="washing_mop"
+}

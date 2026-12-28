@@ -18,7 +18,8 @@ pub fn num(v: std.json.Value, key: str) -> u64 {
 
 pub fn ready(status: std.json.Value) -> bool {
     let state = text(status, "state")
-    (state == "idle" || state == "docked") && text(status, "station") != "washing_mop"
+    let station = text(status, "station")
+    (state == "idle" || state == "docked") && station != "washing_mop" && station != "emptying_dustbin"
 }
 
 pub fn valid_room(layout: std.json.Value, revision: str, room: str) -> bool {
