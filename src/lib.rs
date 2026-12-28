@@ -12,4 +12,5 @@ pub mod server;
 pub mod store;
 pub mod tools;
 pub mod turns;
+pub mod vacuum;
 pub mod voice;

@@ -70,6 +70,7 @@ pub struct Household {
     pub store: Store,
     pub display: Arc<DisplayHub>,
     pub controller_hub: Arc<ControllerHub>,
+    pub vacuum: Option<Arc<dyn crate::vacuum::Vacuum>>,
     pub home_client: Option<Arc<dyn HomeClient>>,
     pub timezone: String,
 }
@@ -225,6 +226,74 @@ pub async fn execute_home_activate_scene(
     payload_hash: &str,
     scene_name: &str,
 ) -> Result<OperationReceipt, StoreError> {
+    dispatch_once(
+        runtime,
+        caller_device_id,
+        ctx,
+        payload_hash,
+        "home.activate_scene",
+        async {
+            let (status, message) = match &runtime.home_client {
+                None => (
+                    "disabled".to_string(),
+                    "Home Assistant lighting scene is not configured.".to_string(),
+                ),
+                Some(client) => match client.activate_scene(scene_name).await {
+                    Ok(result) => (
+                        result.receipt_status().to_string(),
+                        result.receipt_message(),
+                    ),
+                    Err(HomeError::UnknownEntity(msg)) => ("error".to_string(), msg),
+                    Err(HomeError::NotConfigured) => (
+                        "disabled".to_string(),
+                        "Home Assistant lighting scene is not configured.".to_string(),
+                    ),
+                    Err(HomeError::InvalidConfig(msg)) => ("error".to_string(), msg),
+                },
+            };
+
+            (status, message)
+        },
+    )
+    .await
+}
+
+pub async fn execute_vacuum(
+    runtime: &Household,
+    caller: &str,
+    ctx: ReceiptContext,
+    hash: &str,
+    action: crate::vacuum::Action,
+) -> Result<OperationReceipt, StoreError> {
+    use crate::vacuum::Outcome;
+    dispatch_once(runtime, caller, ctx, hash, "vacuum.command", async {
+        let Some(vacuum) = &runtime.vacuum else {
+            return ("disabled".into(), "No vacuum configured.".into());
+        };
+        let name = action.name();
+        match vacuum.command(action).await {
+            Outcome::Accepted => (
+                "accepted_unconfirmed_state".into(),
+                format!("Vacuum {name} request accepted. Robot state is unconfirmed."),
+            ),
+            Outcome::Rejected => ("error".into(), format!("Vacuum {name} request rejected.")),
+            Outcome::Uncertain => (
+                "uncertain".into(),
+                format!("Vacuum {name} outcome unknown. Check the robot before trying again."),
+            ),
+        }
+    })
+    .await
+}
+
+async fn dispatch_once(
+    runtime: &Household,
+    caller_device_id: &str,
+    ctx: ReceiptContext,
+    payload_hash: &str,
+    operation: &str,
+    send: impl std::future::Future<Output = (String, String)>,
+) -> Result<OperationReceipt, StoreError> {
     let revision = runtime.store.current_revision().await?;
     let request_id = match &ctx {
         ReceiptContext::Direct { request_id } => request_id.clone(),
@@ -237,43 +306,32 @@ pub async fn execute_home_activate_scene(
 
     // Commit before network I/O. If interrupted, replay must never send again.
     let claim_id = Uuid::new_v4().to_string();
-    let mut receipt = runtime.store.record_context_receipt(
-        caller_device_id, ctx, payload_hash,
-        OperationReceipt {
-            receipt_id: claim_id.clone(),
-            request_id,
-            operation: "home.activate_scene".to_string(),
-            status: "uncertain".to_string(),
-            message: "Scene request in progress or interrupted. Check the lights before trying again.".to_string(),
-            revision,
-            item: None,
-            reminder: None,
-            undo_token: None,
-        },
-    ).await?;
+    let mut receipt = runtime
+        .store
+        .record_context_receipt(
+            caller_device_id,
+            ctx,
+            payload_hash,
+            OperationReceipt {
+                receipt_id: claim_id.clone(),
+                request_id,
+                operation: operation.to_string(),
+                status: "uncertain".to_string(),
+                message:
+                    "Request in progress or interrupted. Check the device before trying again."
+                        .to_string(),
+                revision,
+                item: None,
+                reminder: None,
+                undo_token: None,
+            },
+        )
+        .await?;
     if receipt.receipt_id != claim_id {
         return Ok(receipt);
     }
 
-    let (status, message) = match &runtime.home_client {
-        None => (
-            "disabled".to_string(),
-            "Home Assistant lighting scene is not configured.".to_string(),
-        ),
-        Some(client) => match client.activate_scene(scene_name).await {
-            Ok(result) => (
-                result.receipt_status().to_string(),
-                result.receipt_message(),
-            ),
-            Err(HomeError::UnknownEntity(msg)) => ("error".to_string(), msg),
-            Err(HomeError::NotConfigured) => (
-                "disabled".to_string(),
-                "Home Assistant lighting scene is not configured.".to_string(),
-            ),
-            Err(HomeError::InvalidConfig(msg)) => ("error".to_string(), msg),
-        },
-    };
-
+    let (status, message) = send.await;
     receipt.status = status;
     receipt.message = message;
     runtime.store.finish_external_command(receipt).await

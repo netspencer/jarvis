@@ -1095,6 +1095,7 @@ mod tests {
             display: Arc::new(DisplayHub::new(clock.clone(), 500)),
             controller_hub: Arc::new(ControllerHub::new()),
             home_client: None,
+            vacuum: None,
             timezone: "America/Los_Angeles".to_string(),
         };
         let tm = Arc::new(TurnManager::new(clock.clone(), 5000));

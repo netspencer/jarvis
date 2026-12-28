@@ -92,6 +92,10 @@ pub struct ServeArgs {
     #[arg(long, env = "HA_TOKEN")]
     pub ha_token: Option<String>,
 
+    /// Optional allowlisted vacuum, independent of lighting.
+    #[arg(long, env = "HA_VACUUM_ENTITY")]
+    pub ha_vacuum_entity: Option<String>,
+
     /// Optional allowlisted Home Assistant lighting scene entity ID (e.g. scene.dinner).
     #[arg(long, env = "HA_SCENE_ENTITY")]
     pub ha_scene_entity: Option<String>,
@@ -239,6 +243,7 @@ pub struct Config {
     pub ha_url: Option<String>,
     pub ha_token: Option<String>,
     pub ha_scene_entity: Option<String>,
+    pub ha_vacuum_entity: Option<String>,
     pub home_scene_name: Option<String>,
     pub anthropic_api_key: Option<String>,
     pub anthropic_model: String,
@@ -352,6 +357,7 @@ impl Config {
             ha_url,
             ha_token,
             ha_scene_entity,
+            ha_vacuum_entity: args.ha_vacuum_entity,
             home_scene_name,
             anthropic_api_key,
             anthropic_model: args.anthropic_model,
@@ -386,6 +392,7 @@ impl Config {
             ha_url: None,
             ha_token: None,
             ha_scene_entity: None,
+            ha_vacuum_entity: None,
             home_scene_name: None,
             anthropic_api_key: None,
             anthropic_model: "claude-sonnet-4-5".to_string(),

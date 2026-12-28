@@ -71,7 +71,6 @@ pub struct AppState {
     pub agent_model: Arc<dyn AgentModel>,
     pub stt_provider: Arc<dyn SttProvider>,
     pub tts_provider: Arc<dyn TtsProvider>,
-    pub home_client: Option<Arc<dyn HomeClient>>,
 }
 
 impl AppState {
@@ -206,7 +205,8 @@ pub async fn spawn_servers_with_providers(
         store: store.clone(),
         display: display.clone(),
         controller_hub: controller_hub.clone(),
-        home_client: home_client.clone(),
+        home_client,
+        vacuum: crate::vacuum::configured(&config),
         timezone: config.timezone.clone(),
     };
     let turn_manager = Arc::new(TurnManager::new(clock.clone(), config.agent_deadline_ms));
@@ -225,7 +225,6 @@ pub async fn spawn_servers_with_providers(
         agent_model,
         stt_provider,
         tts_provider,
-        home_client,
     };
 
     let shutdown = CancellationToken::new();
@@ -328,6 +327,7 @@ pub fn build_control_router(state: AppState) -> Router {
         .route("/api/auth/pair", post(control_pair))
         .route("/api/auth/logout", post(control_logout))
         .route("/api/snapshot", get(control_snapshot))
+        .route("/api/vacuum", get(control_vacuum))
         .route("/api/commands", post(control_commands))
         .route(
             "/api/turns",
@@ -491,6 +491,7 @@ struct ControlAuthStatusResponse {
     role: Option<DeviceRole>,
     profile: &'static str,
     cloud_voice_enabled: bool,
+    vacuum_enabled: bool,
     home_scene_name: Option<String>,
 }
 
@@ -512,6 +513,7 @@ async fn control_auth_status(
         role: device.as_ref().map(|d| d.role),
         profile: state.config.profile.as_str(),
         cloud_voice_enabled: state.config.cloud_voice_enabled,
+        vacuum_enabled: device.is_some() && state.household.vacuum.is_some(),
         home_scene_name: device
             .as_ref()
             .and_then(|_| state.config.home_scene_name.clone()),
@@ -654,6 +656,24 @@ struct ReminderIdArgs {
 #[derive(Deserialize)]
 struct ActivateSceneArgs {
     scene_name: String,
+}
+
+async fn control_vacuum(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<crate::vacuum::Status>, ApiError> {
+    check_origin(&headers, &state.control_origins, false)?;
+    authenticate_controller(&state, &headers).await?;
+    let vacuum = state
+        .household
+        .vacuum
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "No vacuum configured."))?;
+    vacuum
+        .status()
+        .await
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "Could not read vacuum status."))
 }
 
 async fn control_commands(
@@ -824,6 +844,24 @@ async fn control_commands(
 
             state.household.publish_reminders(&outcome);
             Ok(Json(outcome.receipt))
+        }
+        "vacuum.command" => {
+            let command: crate::vacuum::Command = serde_json::from_value(args).map_err(|_| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "Expected a vacuum action of start, pause or dock.",
+                )
+            })?;
+            Ok(Json(
+                household::execute_vacuum(
+                    &state.household,
+                    &device.id,
+                    ctx,
+                    &payload_hash,
+                    command.action,
+                )
+                .await?,
+            ))
         }
         "home.activate_scene" => {
             let parsed: ActivateSceneArgs = serde_json::from_value(args).map_err(|e| {

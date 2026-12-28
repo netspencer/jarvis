@@ -518,3 +518,119 @@ async fn disconnected_hub_and_mid_flight_disconnect_never_auto_retry() {
     mock_drop.shutdown();
     mock_reject.shutdown();
 }
+
+#[tokio::test]
+async fn vacuum_is_private_allowlisted_and_deduplicated_independently_of_lighting() {
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use serde_json::{json, Value};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let hub = Router::new()
+        .route(
+            "/api/states/vacuum.robot",
+            get(|| async {
+                Json(json!({
+                    "state":"docked", "attributes":{"battery_level":83, "private":"secret"}
+                }))
+            }),
+        )
+        .route(
+            "/api/services/vacuum/return_to_base",
+            post(
+                move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(headers["authorization"], "Bearer test-token");
+                    assert_eq!(body, json!({"entity_id":"vacuum.robot"}));
+                    count.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    StatusCode::OK
+                },
+            ),
+        )
+        .route(
+            "/api/services/vacuum/start",
+            post(|| async { StatusCode::GATEWAY_TIMEOUT }),
+        )
+        .route(
+            "/api/services/vacuum/pause",
+            post(|| async { StatusCode::FORBIDDEN }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = Config::for_tests(tmp.path().join("jarvis.sqlite"));
+    cfg.ha_url = Some(format!(
+        "ws://{}/api/websocket",
+        listener.local_addr().unwrap()
+    ));
+    cfg.ha_token = Some("test-token".into());
+    cfg.ha_vacuum_entity = Some("vacuum.robot/other".into());
+    assert!(jarvis::vacuum::configured(&cfg).is_none());
+    cfg.ha_vacuum_entity = Some("vacuum.robot".into());
+    let task = tokio::spawn(async move { axum::serve(listener, hub).await.unwrap() });
+    let servers = spawn_servers(cfg, Arc::new(FakeClock::new(Utc::now())))
+        .await
+        .unwrap();
+    let base = format!("http://{}", servers.control_addr);
+    let url = format!("{base}/api/vacuum");
+    assert_eq!(Client::new().get(&url).send().await.unwrap().status(), 401);
+    let phone = pair_controller(&servers.state.store, servers.control_addr, "Phone").await;
+    let status = phone
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(status, json!({"state":"docked","battery":83}));
+    let send = |id: &str, args: Value| {
+        phone
+            .post(format!("{base}/api/commands"))
+            .header(ORIGIN, &base)
+            .json(&json!({"operation":"vacuum.command","request_id":id,"args":args}))
+            .send()
+    };
+    for args in [
+        json!({"action":"delete"}),
+        json!({"action":"dock","entity_id":"vacuum.other"}),
+    ] {
+        assert_eq!(send("bad", args).await.unwrap().status(), 400);
+    }
+    let dock = || send("same", json!({"action":"dock"}));
+    let (a, b) = tokio::join!(dock(), dock());
+    assert!(a.unwrap().status().is_success() && b.unwrap().status().is_success());
+    assert_eq!(
+        dock()
+            .await
+            .unwrap()
+            .json::<OperationReceipt>()
+            .await
+            .unwrap()
+            .status,
+        "accepted_unconfirmed_state"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        send("same", json!({"action":"start"}))
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    for (action, status) in [("start", "uncertain"), ("pause", "error")] {
+        assert_eq!(
+            send(action, json!({"action":action}))
+                .await
+                .unwrap()
+                .json::<OperationReceipt>()
+                .await
+                .unwrap()
+                .status,
+            status
+        );
+    }
+    task.abort();
+}
