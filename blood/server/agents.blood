@@ -11,7 +11,7 @@ priv fn register_agent(name:str,scope:str,digest:str) -> bool needs {System} {
     let _=sql("DELETE FROM blood_agents WHERE digest=? AND device IN (SELECT id FROM devices WHERE revoked_at IS NOT NULL)",[digest.clone()])
     let id=uuid()
     let saved=sql("INSERT INTO devices(id,name,role,created_at) VALUES(?,?,'controller',?) RETURNING id",[id.clone(),"Agent ($scope) $name",now()])
-    if saved!=id || sql("INSERT INTO blood_agents VALUES(?,?,?) RETURNING device",[id.clone(),digest.clone(),scope.clone()])!=id {
+    if saved!=id || sql("INSERT INTO blood_agents VALUES(?,?,?) ON CONFLICT(digest) DO NOTHING RETURNING device",[id.clone(),digest.clone(),scope.clone()])!=id {
         let _=System.script("ROLLBACK")
         return false
     }

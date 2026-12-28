@@ -39,4 +39,19 @@ The `connector` command starts a **separate** listener on 127.0.0.1:8800. This i
 4. Run `bin/jarvis connector`. Terminate TLS at the proxy, enforce limits on requests, redact credentials and bodies, and forward only POST /mcp and GET /.well-known/{poppy.json,oauth-protected-resource,oauth-protected-resource/mcp}. Set upstream Host to `127.0.0.1:8800`. Browser origins are rejected. Do not proxy the controller or give cloud agents a Rex login.
 5. For Muse, check the public domain with the [implementation kit](https://personalagentprotocol.org/kit/company). This implements the token-only MCP path in section 7. Poppy-Session claims are ignored. There is no shared conversation or browser session. For [Grok Bot](https://docs.grok.com/grok-bot/mcp), use an OAuth Streamable HTTP connector at the HTTPS /mcp URL. Begin with read-only access and verify revocation before enabling edits.
 
+### Grok Bot setup
+
+Grok Bot [accepts custom remote MCP servers](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app). In the desktop client, go to **Connect apps** and select **Add a custom connector**.
+
+| Field | Value |
+| --- | --- |
+| Name | Jarvis |
+| Type | Remote HTTPS |
+| Server URL | `https://<JARVIS_DOMAIN>/mcp` |
+| OAuth client ID | The client registered at the issuer and linked on the home Mac |
+| OAuth client secret | Supply only if the issuer registered a confidential client |
+| Custom headers | Leave blank |
+
+Save with **Add plugin**. Sign in through the issuer. Verify the read grant returns exactly four tools. Ask for the vacuum state, verify edits are absent, revoke the test device on the Mac and confirm the next call fails. Repeat separately for Muse. Keep write access off until both identity and scope checks work in the actual client.
+
 The emitted discovery document was checked against the [official JSON Schema](https://personalagentprotocol.org/kit/company/schemas/poppy.schema.json). The test suite uses synthetic identities and no external authorization server. Public HTTPS, provider sign-in, client registration, marketplace review and actual agent calls remain unverified. No household details belong in discovery.

@@ -1,6 +1,8 @@
 # Jarvis • Blood experiment
 
-Jarvis runs a home controller, a presentation display and a private Ecovacs map. This branch builds both web interfaces from Blood to WebAssembly and runs a native Blood HTTP server on loopback.
+Jarvis runs a home controller, a presentation display and a private Ecovacs map. This experimental branch builds one macOS executable with a native Blood window, two embedded Blood WebAssembly clients, a scheduler, an Ecovacs observer and a scoped HTTP and MCP interface. The Mac uses launchd for supervision and Rex for remote operator access.
+
+The pure Blood packages work independently of Jarvis. The full executable includes native bindings, and the browser still uses JavaScript and Three.js. Muse and Grok Bot are integration targets. External OAuth and HTTPS deployment are required for cloud use.
 
 Run `./blood/build.sh` and `./blood/preview.sh start` on a configured Apple Silicon Mac. The [controller](http://127.0.0.1:8797/) and [display](http://127.0.0.1:8798/) use native Blood services for pairing, household state, reminders, voice, display sessions and Ecovacs. Rust and Python are optional baseline references.
 
