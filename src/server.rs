@@ -328,6 +328,7 @@ pub fn build_control_router(state: AppState) -> Router {
         .route("/api/auth/logout", post(control_logout))
         .route("/api/snapshot", get(control_snapshot))
         .route("/api/vacuum/rooms", get(control_vacuum_rooms))
+        .route("/api/vacuum/model/{revision}", get(control_vacuum_model))
         .route("/api/vacuum/map", get(control_vacuum_map))
         .route("/api/vacuum", get(control_vacuum))
         .route("/api/commands", post(control_commands))
@@ -697,9 +698,53 @@ async fn control_vacuum_rooms(
                 })
                 .map(|room| serde_json::json!({"room_id":room.id,"requested_at":at}))
         });
-    let body = serde_json::json!({"revision":layout.revision,"rooms":layout.rooms,
+    let has_model = model_path(&state, &layout.revision).is_some_and(|path| path.is_file());
+    let body = serde_json::json!({"revision":layout.revision,"rooms":layout.rooms,"has_model":has_model,
         "viewBox":layout.view_box,"last_request":last_request});
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(body)).into_response())
+}
+
+fn model_path(state: &AppState, revision: &str) -> Option<std::path::PathBuf> {
+    if revision.is_empty()
+        || revision.len() > 64
+        || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(
+        state
+            .config
+            .ecovacs_status_file
+            .as_ref()?
+            .with_file_name(format!("ecovacs-{revision}.glb")),
+    )
+}
+
+async fn control_vacuum_model(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(revision): Path<String>,
+) -> Result<Response, ApiError> {
+    check_origin(&headers, &state.control_origins, false)?;
+    authenticate_controller(&state, &headers).await?;
+    let missing = || ApiError::new(StatusCode::NOT_FOUND, "No model for this map.");
+    let vacuum = state.household.vacuum.as_ref().ok_or_else(missing)?;
+    let layout = vacuum.rooms().await.ok_or_else(missing)?;
+    if layout.revision != revision {
+        return Err(missing());
+    }
+    let path = model_path(&state, &layout.revision).ok_or_else(missing)?;
+    let bytes = tokio::fs::read(path).await.map_err(|_| missing())?;
+    Ok((
+        [
+            ("content-type", "model/gltf-binary"),
+            ("cache-control", "private, no-store"),
+            ("x-content-type-options", "nosniff"),
+            ("cross-origin-resource-policy", "same-origin"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn control_vacuum_map(

@@ -745,8 +745,33 @@ async fn room_bridge_limits_targets_and_replays_without_redispatch() {
         .unwrap();
     let base = format!("http://{}", servers.control_addr);
     let url = format!("{base}/api/vacuum/rooms");
+    let model = format!("{base}/api/vacuum/model");
+    std::fs::write(folder.path().join("ecovacs-abc.glb"), b"glTF").unwrap();
+    std::fs::write(folder.path().join("ecovacs-def.glb"), b"old").unwrap();
+    assert_eq!(
+        Client::new()
+            .get(format!("{model}/abc"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
     assert_eq!(Client::new().get(&url).send().await.unwrap().status(), 401);
     let phone = pair_controller(&servers.state.store, servers.control_addr, "Phone").await;
+    assert_eq!(
+        phone
+            .get(format!("{model}/def"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let asset = phone.get(format!("{model}/abc")).send().await.unwrap();
+    assert_eq!(asset.headers()["cache-control"], "private, no-store");
+    assert_eq!(asset.headers()["content-type"], "model/gltf-binary");
+    assert_eq!(&asset.bytes().await.unwrap()[..], b"glTF");
     let resp = phone.get(&url).send().await.unwrap();
     assert_eq!(resp.headers()["cache-control"], "private, no-store");
     assert_eq!(
@@ -774,6 +799,7 @@ async fn room_bridge_limits_targets_and_replays_without_redispatch() {
         .await
         .unwrap();
     assert_eq!(layout["last_request"]["room_id"], 4);
+    assert_eq!(layout["has_model"], true);
     assert!(layout["last_request"]["requested_at"].is_string());
     task.abort();
 }
