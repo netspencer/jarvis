@@ -109,8 +109,12 @@ uint64_t jv_now(void) { return (uint64_t)time(NULL); }
 #include <curl/curl.h>
 #include <Security/Security.h>
 #include <unistd.h>
-#include "/opt/homebrew/include/lzma.h"
-#include "/opt/homebrew/include/zstd.h"
+#include <lzma.h>
+#include <zstd.h>
+#include <openssl/evp.h>
+#include <openssl/kdf.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
 
 void jv_sleep(uint32_t n) {
     struct timespec t = {n/1000,(n%1000)*1000000L};
@@ -134,7 +138,78 @@ int32_t jv_account(void) {
     }
     return rc;
 }
+int32_t jv_save_account(const char *data,size_t n) {
+    const char service[]="Jarvis Ecovacs";
+    SecKeychainItemRef item=NULL;
+    OSStatus rc=SecKeychainFindGenericPassword(NULL,sizeof(service)-1,service,2,"US",NULL,NULL,&item);
+    if (rc==errSecItemNotFound && n)
+        return SecKeychainAddGenericPassword(NULL,sizeof(service)-1,service,2,"US",(UInt32)n,data,NULL);
+    if (rc!=errSecSuccess) return rc;
+    rc=n ? SecKeychainItemModifyAttributesAndData(item,NULL,(UInt32)n,data) : SecKeychainItemDelete(item);
+    CFRelease(item);
+    return rc;
+}
 #pragma clang diagnostic pop
+
+void jv_prompt(uint32_t which) {
+    reset();
+    const char *cmd[]={
+        "/usr/bin/osascript -e 'text returned of (display dialog \"Ecovacs US email\" with title \"Jarvis\" default answer \"\")'",
+        "/usr/bin/osascript -e 'text returned of (display dialog \"Ecovacs password\" with title \"Jarvis\" default answer \"\" with hidden answer)'",
+        "/usr/bin/osascript -e 'text returned of (display dialog \"Ecovacs verification code\" with title \"Jarvis\" default answer \"\" with hidden answer)'"
+    };
+    if (which>=3) return;
+    FILE *p=popen(cmd[which],"r");
+    if (!p) return;
+    char value[1024]={0};
+    size_t n=fread(value,1,sizeof value,p);
+    if (pclose(p)==0 && n && n<sizeof value && value[n-1]=='\n') save(value,n-1);
+    memset_s(value,sizeof value,0,sizeof value);
+}
+
+// OpenSSL EVP bindings for the vendor's two public-key envelope formats.
+void jv_seal(const unsigned char *der,size_t n,const unsigned char *msg,size_t len) {
+    reset();
+    if (!n || n>8192 || !len || len>1024) return;
+    EVP_PKEY *pub=d2i_PUBKEY(NULL,&der,(long)n), *ephemeral=NULL;
+    EVP_PKEY_CTX *ctx=NULL,*kdf=NULL;
+    EVP_CIPHER_CTX *aes=NULL;
+    unsigned char out[2048],shared[32],key[32];
+    size_t size=sizeof out, sk=sizeof shared, kl=sizeof key, point=65;
+    int written=0,tail=0;
+    if (!pub) return;
+    if (EVP_PKEY_is_a(pub,"RSA")) {
+        ctx=EVP_PKEY_CTX_new(pub,NULL);
+        if (ctx && EVP_PKEY_encrypt_init(ctx)>0 && EVP_PKEY_CTX_set_rsa_padding(ctx,RSA_PKCS1_PADDING)>0 &&
+            EVP_PKEY_encrypt(ctx,out,&size,msg,len)>0) save(out,size);
+        goto done;
+    }
+    if (!EVP_PKEY_is_a(pub,"EC")) goto done;
+    ephemeral=EVP_PKEY_Q_keygen(NULL,NULL,"EC","prime256v1");
+    if (!ephemeral || EVP_PKEY_get_octet_string_param(ephemeral,"pub",out,65,&point)!=1 || point!=65) goto done;
+    ctx=EVP_PKEY_CTX_new(ephemeral,NULL);
+    if (!ctx || EVP_PKEY_derive_init(ctx)<=0 || EVP_PKEY_derive_set_peer(ctx,pub)<=0 ||
+        EVP_PKEY_derive(ctx,shared,&sk)<=0 || sk!=sizeof shared) goto done;
+    kdf=EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF,NULL);
+    if (!kdf || EVP_PKEY_derive_init(kdf)<=0 || EVP_PKEY_CTX_set_hkdf_md(kdf,EVP_sha256())<=0 ||
+        EVP_PKEY_CTX_set1_hkdf_key(kdf,shared,(int)sk)<=0 || EVP_PKEY_CTX_add1_hkdf_info(kdf,out,65)<=0 ||
+        EVP_PKEY_derive(kdf,key,&kl)<=0 || kl!=sizeof key) goto done;
+    arc4random_buf(out+65,12);
+    aes=EVP_CIPHER_CTX_new();
+    if (aes && EVP_EncryptInit_ex(aes,EVP_aes_256_gcm(),NULL,key,out+65)==1 &&
+        EVP_EncryptUpdate(aes,out+77,&written,msg,(int)len)==1 &&
+        EVP_EncryptFinal_ex(aes,out+77+written,&tail)==1 &&
+        EVP_CIPHER_CTX_ctrl(aes,EVP_CTRL_GCM_GET_TAG,16,out+77+written+tail)==1)
+        save(out,77+written+tail+16);
+done:
+    OPENSSL_cleanse(shared,sizeof shared);
+    OPENSSL_cleanse(key,sizeof key);
+    EVP_CIPHER_CTX_free(aes);
+    EVP_PKEY_CTX_free(kdf);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(ephemeral);
+    EVP_PKEY_free(pub);
+}
 
 void jv_escape(const char *p,size_t n) {
     reset();

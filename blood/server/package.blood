@@ -5,7 +5,8 @@ Package {
         symbols: ["jv_*"]
         macos: Link {
             c_sources: ["platform.c"]
-            libs: ["sqlite3","curl","lzma","zstd"]
+            c_flags: ["-I/opt/homebrew/include"]
+            libs: ["sqlite3","curl","lzma","zstd","crypto"]
             ld_flags: ["-L/opt/homebrew/lib"]
             frameworks: ["Security","CoreFoundation"]
         }

@@ -1,0 +1,72 @@
+namespace server
+
+priv fn signed_get(client:str,app:Vec<str>,path:str,v2:bool,params:Vec<str>) -> std.json.Value needs {System} {
+    if app.len()!=4 || client.len()!=32 { return .Null }
+    let version=if v2 {"3.16.1"} else {"3.14.0"}
+    let api=if v2 {"v2"} else {"v1"}
+    let url="https://gl-us-api.ecovacs.com/$api/private/us/EN/$client/global_e/$version/google_play/1/$path?"
+    System.legacy_md5(uuid())
+    let fields:Vec<str> = ["authTimeZone=GMT-8","authTimespan=${System.now()*1000}","requestId=${result()}"]
+    for kv in params { fields.push(kv.clone()) }
+    for field in fields {
+        let pair=field.split("=")
+        let name=pair[0]
+        let val=field[name.len()+1..field.len()].clone()
+        url.push("$name=${escape(val)}&")
+    }
+    for meta in ["country=us","deviceId=$client","appCode=global_e","appVersion=$version","lang=EN","channel=google_play","deviceType=1"] {
+        fields.push(meta.clone())
+    }
+    fields.sort()
+    let raw=app[2].clone()
+    for field in fields { raw.push(field) }
+    raw.push(app[3])
+    System.legacy_md5(raw)
+    url.push("authSign=${result()}&authAppkey=${escape(app[2])}")
+    let reply=web(url,"",[])
+    if core.text(reply,"code")!="0000" { return .Null }
+    core.field(reply,"data")
+}
+
+priv fn sealed(key:[u8],text:str) -> str needs {System} {
+    if text.is_empty() { return "" }
+    System.seal(key,text)
+    std.enc.base64_str(bytes(),.Standard)
+}
+
+// A separate, user-initiated enrollment flow. Watch mode never solicits a
+// password or sends a verification email. Credentials never become CLI args.
+priv fn enroll() -> bool needs {System,std.sys.Env,std.sys.Fs} {
+    let dir=env("JARVIS_ECOVACS_DIR")
+    if dir.is_empty() { return false }
+    let app=read_file("$dir/client.conf").trim().split("\n")
+    let client=read_file("$dir/ecovacs-client-id").trim()
+    let config=signed_get(client,app,"common/getConfig",false,["keys=PUBLIC.KEY.CONFIG"])
+    let entry=config.at(0) ?? .Null
+    if core.text(entry,"key")!="PUBLIC.KEY.CONFIG" { return false }
+    let key=std.enc.base64_decode_vec(core.text(parse(core.text(entry,"value")),"publicKey"),.Standard) ?? []
+    if key.is_empty() { return false }
+    System.prompt(0)
+    let email=result().trim()
+    let user=sealed(key,email)
+    if user.is_empty() { return false }
+    System.prompt(1)
+    let password=sealed(key,result())
+    if password.is_empty() { return false }
+    let r=signed_get(client,app,"user/login2",true,["encryptAccount=$user","encryptPwd=$password"])
+    if core.text(r,"loginResult")=="HIGH_RISK" {
+        let ticket=core.text(r,"riskTicket")
+        if ticket.is_empty() { return false }
+        let challenge=signed_get(client,app,"user/sendEmailVerifyCode",false,["encryptEmail=${sealed(key,email)}","verifyType=EMAIL_LOGIN_RISK_CHECK","supportChar=N","isForce=N"])
+        let verification=core.text(challenge,"verifyId")
+        if verification.is_empty() { return false }
+        System.prompt(2)
+        let code=result().trim()
+        if code.is_empty() { return false }
+        r=signed_get(client,app,"user/loginByRiskVerify",true,["riskTicket=$ticket","verifyId=$verification","verifyCode=$code","encryptEmail=${sealed(key,email)}"])
+    }
+    let token=core.text(r,"accessToken")
+    let uid=core.text(r,"uid")
+    if token.is_empty() || uid.is_empty() { return false }
+    System.save_account("{\"access_token\":${quote(token)},\"user_id\":${quote(uid)}}")==0
+}

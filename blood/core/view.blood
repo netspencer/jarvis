@@ -117,6 +117,15 @@ pub fn header(a: App, mut f: Frame) {
     let info = "<small>ECOVACS · T90S OMNI</small><div class='row'><h1>$label<span id='location'></span></h1><b>$level</b></div>"
     if timestamp > 0 { info.push("<p>Station · $station &nbsp; Updated <time data-time='$timestamp'></time></p>") }
     let request = field(a.layout,"last_request")
+    if flag(a.layout,"cached") { info.push("<p>Saved floor plan · waiting for a live map before cleaning.</p>") }
+    let outcome=text(a.layout,"request_status")
+    match outcome {
+        "uncertain" => info.push("<p>Last request unconfirmed. Check the robot before retrying.</p>")
+        "stale" | "expired" => info.push("<p>Room request expired. Check the current floor plan.</p>")
+        "busy" => info.push("<p>Robot busy. No new cleaning started.</p>")
+        "queued" | "checking" => info.push("<p>Checking the room and robot…</p>")
+        _ => ()
+    }
     if request.is_object() {
         let rooms = field(a.layout,"rooms")
         for i in 0..rooms.len() {

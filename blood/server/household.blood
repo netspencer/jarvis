@@ -20,7 +20,7 @@ priv fn reminders() -> str needs {System} {
 }
 
 priv fn schedule() needs {System} {
-    let n = sql("UPDATE reminders SET state='due',due_marked_at=?1,updated_at=?1 WHERE state='scheduled' AND julianday(due_at_utc)<=julianday('now')",[now()])
+    let _ = sql("UPDATE reminders SET state='due',due_marked_at=?1,updated_at=?1 WHERE state='scheduled' AND julianday(due_at_utc)<=julianday('now')",[now()])
     if sql("SELECT changes()>0",[]) == "1" { bump() }
 }
 

@@ -70,7 +70,7 @@ priv fn archive(route:Route,revision:str) needs {System} {
 priv fn work(charge:std.json.Value,reading:std.json.Value) -> (str,str) {
     let robot=core.text(core.field(reading,"robotState"),"state")
     let station=core.text(core.field(reading,"stationState"),"state")
-    match station {
+    let (state,label)=match station {
         "goCharging" | "goEmptying" => ("returning","idle")
         "washing" => ("docked","washing_mop")
         "drying" => ("docked","drying_mop")
@@ -84,6 +84,7 @@ priv fn work(charge:std.json.Value,reading:std.json.Value) -> (str,str) {
         }
         _ => ("unavailable","unknown")
     }
+    if core.num(reading,"paused")==1 && state!="unavailable" { ("paused",label) } else { (state,label) }
 }
 priv fn read_work(bot:Bot) -> (str,str) needs {System} {
     let charge=observe(bot,"getChargeState","")
@@ -92,6 +93,7 @@ priv fn read_work(bot:Bot) -> (str,str) needs {System} {
 
 priv fn sample(bot:Bot,plan:Plan,mut route:Route) -> bool needs {System} {
     let battery=core.field(observe(bot,"getBattery",""),"value")
+    if !battery.is_number() { return false }
     let level=if (battery.as_u64() ?? 101)<=100 { battery.encode() } else { "null" }
     let (state,station)=read_work(bot)
     let at=System.now()

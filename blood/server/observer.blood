@@ -15,7 +15,9 @@ priv fn layout(plan:Plan,dir:str) -> str needs {std.sys.Fs} {
 
 priv fn can_clean(args:std.json.Value) -> bool needs {System} {
     let id=core.field(args,"room_id")
-    id.as_u64().is_some() && core.can_start(parse(get("rooms")),parse(observed_status()),core.text(args,"revision"),id.encode())
+    let status=parse(observed_status())
+    if core.text(core.field(status,"tracking"),"revision")!=core.text(args,"revision") { return false }
+    id.as_u64().is_some() && core.can_start(parse(get("rooms")),status,core.text(args,"revision"),id.encode())
 }
 
 priv fn queue_room(args:std.json.Value,rid:str) -> Outcome needs {System} {
@@ -73,20 +75,35 @@ priv fn watch() needs {System,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.s
     let plan=load_plan(bot)
     let rooms=layout(plan,dir)
     put("rooms",rooms)
+    if !plan.revision.is_empty() { put("verified_layout",rooms) }
     std.sys.Stdio.write_out("Ecovacs ready. Rooms ${parse(plan.rooms).len()}. Model ${core.flag(parse(rooms),"has_model")}.\n")?
     let route=Route {}
     let fast_until:u64=0
     let renew=System.now()+86400*6
     let errors:u64=0
+    let refresh_at=System.now()+300
     while !bot.did.is_empty() {
-        if sample(bot,plan,mut route) { errors=0 } else { errors+=1 }
+        if sample(bot,plan,mut route) {
+            errors=0
+            if plan.revision.is_empty() || (!route.active && System.now()>=refresh_at) {
+                let next=load_plan(bot)
+                if !next.revision.is_empty() {
+                    if next.revision!=plan.revision { route=Route {} }
+                    plan=next.clone()
+                    let current=layout(plan,dir)
+                    put("rooms",current)
+                    put("verified_layout",current)
+                }
+                refresh_at=System.now()+300
+            }
+        } else { errors+=1 }
         if errors>=5 || System.now()>=renew {
             let next=connect_bot()
             if !next.did.is_empty() && next.did==bot.did { bot=next.clone() }
             errors=0
             renew=System.now()+86400*6
         }
-        let delay:u64=if route.active {2} else if System.now()<fast_until {5} else {30}
+        let delay:u64=if errors>0 {30} else if route.active {2} else if System.now()<fast_until {5} else {30}
         for _ in 0..delay {
             System.sleep_ms(1000)
             if sql("SELECT count(*) FROM blood_jobs WHERE state='queued'",[])!="0" {
@@ -101,4 +118,25 @@ priv fn watch() needs {System,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.s
 
 test "one pass room actions never select automatic cleaning" {
     assert clean_args(7)==r#"{"act":"start","content":{"type":"freeClean","value":"1,7"}}"#
+}
+
+test "missing or stale tracking prevents dispatch and a retry cannot enqueue two jobs" {
+    provide {System,std.sys.Host} {
+        assert System.open(":memory:")==1
+        defer System.close()
+        assert setup()
+        let who=identify(redeem(issue("Controller",false),false),false)
+        let args=parse(r#"{"room_id":7,"revision":"r1"}"#)
+        put("rooms",r#"{"revision":"r1","rooms":[{"id":7}]}"#)
+        put("status",r#"{"state":"idle","observed_at":1,"tracking":{"revision":"r1"}}"#)
+        assert !can_clean(args)
+        put("status","{\"state\":\"docked\",\"observed_at\":${System.now()},\"tracking\":{\"revision\":\"r0\"}}")
+        assert !can_clean(args)
+        put("status","{\"state\":\"docked\",\"observed_at\":${System.now()},\"tracking\":{\"revision\":\"r1\"}}")
+        let cmd=parse(r#"{"request_id":"a","operation":"vacuum.clean_room","args":{"room_id":7,"revision":"r1"}}"#)
+        let receipt=command(who,cmd)
+        assert receipt.contains("accepted_unconfirmed_state") && command(who,cmd)==receipt
+        assert sql("SELECT count(*) FROM blood_jobs",[])=="1"
+        assert queue_room(args,"b").status=="error"
+    }
 }

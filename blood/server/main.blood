@@ -60,13 +60,24 @@ priv fn vacuum_api(path:str) -> http.Response needs {System,std.sys.Fs,std.sys.E
     let dir=env("JARVIS_ECOVACS_DIR")
     if dir.is_empty() && path=="/api/vacuum" { return json(200,ha_status()) }
     if dir.is_empty() { return http.Response.empty(404) }
-    if path=="/api/vacuum" { return json(200,observed_status()) }
+    if path=="/api/vacuum" {
+        let status=observed_status()
+        if core.text(parse(get("rooms")),"revision").is_empty() {
+            return json(200,r#"{"state":"unavailable","battery":null}"#)
+        }
+        return json(200,status)
+    }
     if path=="/api/vacuum/history" {
         let routes=get("history")
         return json(200,if routes.is_empty() {"[]"} else {routes})
     }
     let plan=get("rooms")
-    if plan.is_empty() { return http.Response.empty(503) }
+    if core.text(parse(plan),"revision").is_empty() {
+        plan=get("verified_layout")
+        if plan.is_empty() { plan=read_file("$dir/ecovacs-rooms.json") }
+        if core.text(parse(plan),"revision").is_empty() { return http.Response.empty(503) }
+        plan=sql("SELECT json_set(?,'$.cached',json('true'))",[plan.clone()])
+    }
     if path=="/api/vacuum/rooms" {
         let last=get("last_request")
         let status=sql("SELECT state FROM blood_jobs ORDER BY submitted DESC LIMIT 1",[])
@@ -156,6 +167,14 @@ priv layer Jarvis: http.App needs {std.sys.Fs,std.sys.Env,System} {
 pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
     provide { std.sys.Host, System, Jarvis } {
         let mode = std.sys.Env.arg(0) ?? "serve"
+        if mode=="enroll" {
+            std.sys.Stdio.write_out(if enroll() {"Ecovacs session saved in Keychain.\n"} else {"Enrollment canceled or unavailable.\n"})?
+            return
+        }
+        if mode=="forget" {
+            std.sys.Stdio.write_out(if System.save_account([])==0 {"Ecovacs credentials removed.\n"} else {"Keychain unavailable.\n"})?
+            return
+        }
         if mode == "probe" { probe()?
             return }
         if mode != "serve" && mode != "display" {
@@ -168,8 +187,19 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
                 "devices" => std.sys.Stdio.write_out(sql("SELECT json_group_array(json_object('id',id,'name',name,'role',role,'revoked',revoked_at)) FROM devices",[]))?
                 "revoke" => std.sys.Stdio.write_out("Revoked ${revoke(arg)}\n")?
                 "schedule" => schedule()
+                "scheduler" => {
+                    while begin() {
+                        schedule()
+                        expire_display()
+                        let _=sql("UPDATE turns SET status='interrupted',timings_json=NULL WHERE status IN ('pending','running') AND julianday(updated_at)<julianday('now','-2 minutes')",[])
+                        let _=sql("UPDATE blood_jobs SET state='expired' WHERE state='queued' AND submitted<unixepoch()-15",[])
+                        let _=sql("UPDATE blood_jobs SET state='uncertain' WHERE state='checking' AND updated<unixepoch()-90",[])
+                        if !commit() { break }
+                        System.sleep_ms(2000)
+                    }
+                }
                 "watch" => watch()?
-                _ => std.sys.Stdio.write_out("Expected serve, probe, pair NAME, display-code NAME, devices, revoke ID or schedule.\n")?
+                _ => std.sys.Stdio.write_out("Expected serve, display, probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler or schedule.\n")?
             }
             return
         }

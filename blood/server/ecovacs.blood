@@ -34,7 +34,7 @@ priv fn connect_bot() -> Bot needs {System,std.sys.Fs,std.sys.Env} {
     let dir = env("JARVIS_ECOVACS_DIR")
     let app = read_file("$dir/client.conf").trim().split("\n")
     let client = read_file("$dir/ecovacs-client-id").trim()
-    if dir.is_empty() || app.len()!=2 || client.len()!=32 { return Bot {} }
+    if dir.is_empty() || app.len()<2 || client.len()!=32 { return Bot {} }
     if System.account()!=0 { return Bot {} }
     let account = parse(result())
     let uid = core.text(account,"user_id")
