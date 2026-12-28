@@ -137,7 +137,7 @@ priv fn command(who:str,cmd:std.json.Value) -> str needs {System,std.sys.Env} {
 }
 
 test "receipts deduplicate retries and undo only the original edit" {
-    provide {System,std.sys.Host} {
+    provide {Platform,std.sys.Host} {
         assert System.open(":memory:") == 1
         defer System.close()
         assert setup()

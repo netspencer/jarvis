@@ -1,0 +1,72 @@
+namespace server
+// libcurl easy.h option tags are part of the ABI. On arm64 Darwin the
+// final argument must use the variadic calling convention.
+priv extern service Transport {
+    fn init() -> u64 = "curl_easy_init"
+    fn opt(h:u64,key:i32,...arg:u64) -> i32 = "curl_easy_setopt"
+    fn get(h:u64,key:i32,...arg:u64) -> i32 = "curl_easy_getinfo"
+    fn perform(h:u64) -> i32 = "curl_easy_perform"
+    fn cleanup(h:u64) = "curl_easy_cleanup"
+    fn append(list:u64,s:std.ffi.CStr) -> u64 = "curl_slist_append"
+    fn free(list:u64) = "curl_slist_free_all"
+    @c_symbol("jarvis_writer") fn writer() -> std.ffi.CFn<fn(u64,u64,u64,u64) -> u64>
+}
+
+@c_fn("jarvis_writer")
+fn write_body(p:u64,size:u64,count:u64,id:u64) -> u64 {
+    if size!=1 || p==0 || count==0 { return 0 }
+    let .Some(data)=std.hot.try_box_take<Vec<u8>>(id) else { return 0 }
+    let n=data.len()
+    let written=0u64
+    if count<=16777216-n {
+        data.resize_u8(n+count,0)
+        provide {Native} { let _=Native.copy(mut data[n..n+count],p,count) }
+        written=count
+    }
+    std.hot.box_put(id,move data)
+    written
+}
+
+priv fn send_request(url:str,headers:str,body:[u8]) -> Reply needs {Transport,Native} {
+    let list=0u64
+    provide {std.mem.Arena} {
+        let uri=std.ffi.CStr.from_str(url) ?? return Reply {}
+        if headers.contains("\r") { return Reply {} }
+        for line in headers.split("\n") {
+            if line.is_empty() { continue }
+            let s=std.ffi.CStr.from_str(line) ?? { Transport.free(list)
+                return Reply {} }
+            let next=Transport.append(list,s)
+            if next==0 { Transport.free(list)
+                return Reply {} }
+            list=next
+        }
+        defer Transport.free(list)
+        let h=Transport.init()
+        if h==0 { return Reply {} }
+        defer Transport.cleanup(h)
+        let timeout=if url.starts_with("http://127.0.0.1:") {3500u64} else {25000u64}
+        let bypass=c"127.0.0.1,localhost"
+        // URL, NOPROXY (never proxy loopback bearer tokens), HTTPHEADER,
+        // CONNECTTIMEOUT_MS, TIMEOUT_MS, NOSIGNAL and WRITEFUNCTION.
+        if Transport.opt(h,10002,uri.as_ptr())!=0 ||
+            Transport.opt(h,10177,bypass.as_ptr())!=0 ||
+            Transport.opt(h,10023,list)!=0 || Transport.opt(h,156,5000)!=0 ||
+            Transport.opt(h,155,timeout)!=0 || Transport.opt(h,99,1)!=0 ||
+            Transport.opt(h,20011,Transport.writer().raw())!=0 { return Reply {} }
+        // POSTFIELDSIZE and POSTFIELDS borrow body through perform().
+        if body.len()>0 && (Transport.opt(h,60,body.len())!=0 ||
+            Transport.opt(h,10015,Native.address(body))!=0) { return Reply {} }
+        let data:Vec<u8>=[]
+        let id=std.hot.box_new(move data)
+        let status=buffer(8)
+        // WRITEDATA and CURLINFO_RESPONSE_CODE (Darwin long).
+        let ok=Transport.opt(h,10001,id)==0 && Transport.perform(h)==0 &&
+            Transport.get(h,0x200002,Native.writable(mut status))==0
+        let result=std.hot.box_into_inner<Vec<u8>>(id)
+        if !ok { return Reply {} }
+        let code=status[0].to_i32()+status[1].to_i32()*256
+        if code<200 || code>=300 { return Reply {status:code} }
+        Reply {status:code,body:move result}
+    }
+}

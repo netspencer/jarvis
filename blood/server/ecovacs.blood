@@ -14,13 +14,14 @@ priv fn read_file(path:str) -> str needs {std.sys.Fs} {
     std.text.from_utf8_lossy(data)
 }
 priv fn escape(s:str) -> str needs {System} {
-    System.escape(s)
-    result()
+    let out=""
+    std.enc.push_percent(mut out,s,.Component)
+    out
 }
 priv fn web(url:str,headers:str,body:[u8]) -> std.json.Value needs {System} {
-    let status = System.fetch(url,headers,body)
-    if status < 200 || status >= 300 { return .Null }
-    parse(result())
+    let response = System.fetch(url,headers,body)
+    if response.status < 200 || response.status >= 300 { return .Null }
+    std.json.Value.parse_bytes(response.body) ?? .Null
 }
 
 priv fn portal(path:str,body:str) -> std.json.Value needs {System} {
@@ -34,15 +35,13 @@ priv fn connect_bot() -> Bot needs {System,std.sys.Fs,std.sys.Env} {
     let app = read_file("$dir/client.conf").trim().split("\n")
     let client = read_file("$dir/ecovacs-client-id").trim()
     if dir.is_empty() || app.len()<2 || client.len()!=32 { return Bot {} }
-    if System.account()!=0 { return Bot {} }
-    let account = parse(result())
+    let account = parse(System.account())
     let uid = core.text(account,"user_id")
     let access = core.text(account,"access_token")
     if access.is_empty() || uid.is_empty() { return Bot {} }
     let ms = System.now()*1000
     let canonical = "accessToken=$access${"authTimespan="}$ms${"bizType=ECOVACS_IOTdeviceId="}$client${"openId=globaluid="}$uid"
-    System.legacy_md5("${app[0]}$canonical${app[1]}")
-    let signature = result()
+    let signature = System.legacy_md5("${app[0]}$canonical${app[1]}")
     let url = "https://gl-us-openapi.ecovacs.com/v1/global/auth/getAuthCode?uid=${escape(uid)}&accessToken=${escape(access)}&bizType=ECOVACS_IOT&deviceId=${escape(client)}&authTimespan=$ms&authSign=$signature&authAppkey=${escape(app[0])}"
     let response = web(url,"",[])
     let code = core.text(core.field(response,"data"),"authCode")
@@ -96,7 +95,6 @@ priv fn unzip(s:str) -> Vec<u8> needs {System} {
         }
         System.inflate(packed,false)
     }
-    bytes()
 }
 
 priv fn probe() needs {std.sys.Fs,std.sys.Env,std.sys.Stdio,System} fails {std.sys.IoError} {

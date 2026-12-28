@@ -9,7 +9,7 @@ priv fn change_connection(id:str,path:str,kind:str) -> http.Response needs {Syst
     if path=="/api/connections/remove" {
         let key=sql("DELETE FROM blood_sources WHERE device=? AND kind=? RETURNING digest",[id.clone(),kind.clone()])
         if !commit() { return http.Response.empty(503) }
-        if !key.is_empty() { System.cache(key,"",1) }
+        if !key.is_empty() { let _=System.cache(key,"",1) }
         return json(200,"{}")
     }
     let code=secret()
@@ -24,8 +24,7 @@ priv fn source_status(id:str,kind:str) -> str needs {System} {
     let row=parse(sql("SELECT json_object('key',digest,'linked',linked,'seen',seen) FROM blood_sources WHERE device=? AND kind=? AND expires>unixepoch()",[id.clone(),kind.clone()]))
     if !row.is_object() { return "null" }
     if core.num(row,"linked")==0 { return r#"{"pending":true}"# }
-    System.cache(core.text(row,"key"),"",0)
-    let data=result()
+    let data=System.cache(core.text(row,"key"),"",0)
     let seen=core.num(row,"seen")
     let age=if kind=="home" { 45u64 } else { 600u64 }
     let fresh=seen<=System.now() && System.now()<seen+age && !data.is_empty()
@@ -99,8 +98,7 @@ priv fn source_api(req:http.Request,path:str) -> http.Response needs {System,std
     if body.is_empty() || body.len()>131072 { return http.Response.empty(400) }
     if !begin() { return http.Response.empty(503) }
     if sql("UPDATE blood_sources SET seen=?1,expires=unixepoch()+86400 WHERE digest=?2 AND expires>unixepoch() AND (seen IS NULL OR seen<=CAST(?1 AS INTEGER)) RETURNING kind",["$seen",key.clone()])!=kind { return http.Response.empty(409) }
-    System.cache(key,body,if kind=="home" {45} else {600})
-    if result()!="1" || !commit() { return http.Response.empty(503) }
+    if System.cache(key,body,if kind=="home" {45} else {600})!="1" || !commit() { return http.Response.empty(503) }
     json(200,"{}")
 }
 

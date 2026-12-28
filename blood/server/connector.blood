@@ -40,7 +40,7 @@ priv fn challenge() -> http.Response needs {std.sys.Env} {
 }
 
 test "Poppy identities are bound to one client and stay revocable across MCP calls" {
-    provide {System,std.sys.Host} {
+    provide {Platform,std.sys.Host} {
         assert System.open(":memory:")==1
         defer System.close()
         assert setup()

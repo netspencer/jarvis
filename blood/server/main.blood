@@ -192,7 +192,7 @@ priv layer Jarvis: http.App needs {std.sys.Fs,std.sys.Env,System} {
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
-    provide { std.sys.Host, System, Jarvis, ui.WindowHost } {
+    provide { std.sys.Host, Platform, Jarvis, ui.WindowHost } {
         let mode = std.sys.Env.arg(0) ?? (if setting("JARVIS_DESKTOP")=="1" { "desktop" } else { "serve" })
         if mode=="desktop" {
             if desktop()!=0 { std.sys.Stdio.write_out("Cannot open native window.\n")? }

@@ -1,0 +1,44 @@
+namespace server
+
+// liblzma base.h, lzma_stream on 64-bit Darwin. Default initialization
+// matches LZMA_STREAM_INIT, including all reserved ABI slots.
+@repr(C) @derive(Copy)
+priv struct LzmaStream {
+    next_in:u64=0, avail_in:u64=0, total_in:u64=0
+    next_out:u64=0, avail_out:u64=0, total_out:u64=0
+    allocator:u64=0, internal:u64=0
+    ptr1:u64=0, ptr2:u64=0, ptr3:u64=0, ptr4:u64=0
+    seek_pos:u64=0, int2:u64=0, int3:u64=0, int4:u64=0
+    enum1:i32=0, enum2:i32=0
+}
+
+priv extern service Codec {
+    fn zstd(mut out:[u8],input:[u8]) -> u64 = "ZSTD_decompress"
+    fn start(mut stream:LzmaStream,limit:u64) -> i32 = "lzma_alone_decoder"
+    fn decode(mut stream:LzmaStream,action:i32) -> i32 = "lzma_code"
+    fn finish(mut stream:LzmaStream) = "lzma_end"
+}
+
+priv fn decompress(input:[u8],zstd:bool) -> Vec<u8> needs {Native,Codec} {
+    let cap=8388608u64
+    if input.is_empty() || input.len()>cap { return [] }
+    let out=buffer(cap)
+    let n=0u64
+    if zstd {
+        n=Codec.zstd(mut out,input)
+        if n>cap { return [] }
+    } else {
+        let stream=LzmaStream {}
+        if Codec.start(mut stream,67108864)!=0 { return [] }
+        stream.next_in=Native.address(input)
+        stream.avail_in=input.len()
+        stream.next_out=Native.writable(mut out)
+        stream.avail_out=cap
+        let rc=Codec.decode(mut stream,3)
+        n=stream.total_out
+        Codec.finish(mut stream)
+        if rc!=1 || n>cap { return [] }
+    }
+    out.truncate(n)
+    out
+}

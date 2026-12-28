@@ -1,0 +1,43 @@
+namespace server
+
+test "native codecs handle both Ecovacs map formats and reject truncated input" {
+    provide {Platform} {
+        for s in ["XQAAgAD//////////wA0GUnujmgh////ueAAAA==","KLUv/QRYKQAAaGVsbG+jbZ+I"] {
+            let data=std.enc.base64_decode_vec(s,.Standard) ?? []
+            let zstd=s.starts_with("K")
+            assert std.text.from_utf8_lossy(System.inflate(data,zstd))=="hello"
+            assert System.inflate(data[0..5],zstd).is_empty()
+        }
+    }
+}
+
+test "login envelope wire sizes using disposable public keys" {
+    provide {Platform} {
+        let ec=std.enc.base64_decode_vec("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMXUYVxY3xhtQX4HPl8b/voUtS76RmOB+WKmGpyFIaC12oQySo+mYQRJJBv8q9sKpuWl7xAwqPAPYkfFBE8mZzA==",.Standard) ?? []
+        let rsa=std.enc.base64_decode_vec("MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnAH+k7awB68rEgcYFaSiFuYTQZ1iGC0dkMs47ell21RrP2Nn9SULRxpH6us4bPaiQ9N8rJqCWF06T617POFd2hNq5P+EswxZLaj1ZY4cEw05yyudnVbq/pM1P7IWUNXKHzPorzJqy6NEt0AyAn9Te80B9/EDM79w4JvIehso4U+klGT3o4Kj3Gam1zW7WDg3R7TT5P63SlOn9G+IQRGBNVhlWdAdEEBF/oi0vLHNf/VMoXmxMFpF+K8gnaK7V5hqoiLwMNXv5bkWO227CcRF69koFzglt3QLnHh+TungCpgv889KuXERG2OobC6vFoCkJqnTdJMzEds5Gam1cscFwQIDAQAB",.Standard) ?? []
+        let first=System.seal(ec,"hello")
+        assert first.len()==98 && first[0]==4
+        assert first!=System.seal(ec,"hello")
+        assert System.seal(rsa,"hello").len()==256
+        assert System.seal("bad","hello").is_empty()
+        assert System.seal(ec,"").is_empty()
+        assert escape(" +/=&")=="%20%2B%2F%3D%26"
+        assert System.legacy_md5("hello")=="5d41402abc4b2a76b9719d911017c592"
+    }
+}
+
+test "feed cache expires overwrites evicts and revokes" {
+    let slots:Vec<Slot>=[]
+    let key="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert cached(mut slots,key,"old",30,10)=="1"
+    assert cached(mut slots,key,"new",1,10)=="1"
+    assert cached(mut slots,key,"",0,10)=="new"
+    assert cached(mut slots,key,"",0,11)==""
+    assert cached(mut slots,key,"test",30,11)=="1"
+    assert cached(mut slots,key,"",1,11)==""
+    assert slots.is_empty()
+    provide {Platform} {
+        for i in 0..17 { assert cached(mut slots,sha("$i"),"test",10,11)=="1" }
+        assert slots.len()==16 && cached(mut slots,sha("0"),"",0,11)==""
+    }
+}

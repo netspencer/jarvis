@@ -62,8 +62,9 @@ priv fn speech(who:str,id:str) -> http.Response needs {System,std.sys.Env} {
     let selected=setting("ELEVENLABS_VOICE_ID")
     let voice=if selected.is_empty() {"21m00Tcm4TlvDq8ikWAM"} else {escape(selected)}
     let body="{\"text\":${quote(answer)},\"model_id\":\"eleven_turbo_v2_5\"}"
-    if System.fetch("https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=mp3_44100_128","Content-Type: application/json\nAccept: audio/mpeg\nxi-api-key: $key",body)!=200 { return http.Response.empty(502) }
-    http.Response.bytes(200,bytes()).with_content_type("audio/mpeg")
+    let response=System.fetch("https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=mp3_44100_128","Content-Type: application/json\nAccept: audio/mpeg\nxi-api-key: $key",body)
+    if response.status!=200 { return http.Response.empty(502) }
+    http.Response.bytes(200,response.body).with_content_type("audio/mpeg")
 }
 
 test "multipart audio stays binary" {

@@ -115,7 +115,7 @@ priv fn watch() needs {System,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.s
 }
 
 test "missing or stale tracking prevents dispatch and a retry cannot enqueue two jobs" {
-    provide {System,std.sys.Host} {
+    provide {Platform,std.sys.Host} {
         assert System.open(":memory:")==1
         defer System.close()
         assert setup()

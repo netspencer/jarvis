@@ -1,0 +1,102 @@
+namespace server
+
+// One connection per runner. HTTP dispatch is serial. A failed statement
+// poisons the connection until close so no later COMMIT can succeed.
+priv struct Connection { db:u64=0, failed:bool=false }
+priv extern service SQLite {
+    fn mask(mode:u16) -> u16 = "umask"
+    fn create(path:std.ffi.CStr,flags:i32,...mode:u32) -> i32 = "open"
+    fn finish_file(fd:i32) -> i32 = "close"
+    fn remove_file(path:std.ffi.CStr) -> i32 = "unlink"
+    fn open(path:std.ffi.CStr,mut db:u64,flags:i32,vfs:u64) -> i32 = "sqlite3_open_v2"
+    fn close(db:u64) -> i32 = "sqlite3_close_v2"
+    fn timeout(db:u64,ms:i32) -> i32 = "sqlite3_busy_timeout"
+    fn exec(db:u64,sql:std.ffi.CStr,cb:u64,arg:u64,err:u64) -> i32 = "sqlite3_exec"
+    fn prepare(db:u64,@ptr sql:[u8],n:i32,mut stmt:u64,tail:u64) -> i32 = "sqlite3_prepare_v2"
+    fn count(stmt:u64) -> i32 = "sqlite3_bind_parameter_count"
+    fn bind(stmt:u64,i:i32,@ptr value:[u8],n:i32,lifetime:i64) -> i32 = "sqlite3_bind_text"
+    fn step(stmt:u64) -> i32 = "sqlite3_step"
+    fn column(stmt:u64,index:i32) -> u64 = "sqlite3_column_blob"
+    fn length(stmt:u64,index:i32) -> i32 = "sqlite3_column_bytes"
+    fn finalize(stmt:u64) -> i32 = "sqlite3_finalize"
+    fn start_copy(dst:u64,d:std.ffi.CStr,src:u64,s:std.ffi.CStr) -> u64 = "sqlite3_backup_init"
+    fn copy_all(job:u64,pages:i32) -> i32 = "sqlite3_backup_step"
+    fn finish(job:u64) -> i32 = "sqlite3_backup_finish"
+}
+
+priv fn db_close(mut conn:Connection) needs {SQLite} {
+    if conn.db!=0 { let _=SQLite.close(conn.db) }
+    conn=Connection {}
+}
+
+priv fn db_open(mut conn:Connection,path:str,readonly:bool) -> i32 needs {SQLite} {
+    db_close(mut conn)
+    if path.is_empty() { return 0 }
+    let _=SQLite.mask(63)
+    provide {std.mem.Arena} {
+        let name=std.ffi.CStr.from_str(path) ?? return 0
+        // SQLITE_OPEN_NOFOLLOW, then READONLY or READWRITE | CREATE
+        let flags=if readonly {0x01000001i32} else {0x01000006i32}
+        if SQLite.open(name,mut conn.db,flags,0)!=0 || SQLite.timeout(conn.db,3500)!=0 ||
+            SQLite.exec(conn.db,c"PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON;",0,0,0)!=0 {
+            db_close(mut conn)
+            return 0
+        }
+    }
+    1
+}
+
+priv fn backup_db(src:u64,name:std.ffi.CStr) -> bool needs {SQLite} {
+    let dst=0u64
+    let rc=SQLite.open(name,mut dst,0x01000002,0)
+    defer SQLite.close(dst)
+    if rc!=0 { return false }
+    let job=SQLite.start_copy(dst,c"main",src,c"main")
+    if job==0 { return false }
+    let done=SQLite.copy_all(job,-1)==101
+    SQLite.finish(job)==0 && done && SQLite.exec(dst,c"PRAGMA journal_mode=DELETE",0,0,0)==0
+}
+
+priv fn db_backup(conn:Connection,path:str) -> i32 needs {SQLite} {
+    if conn.failed || conn.db==0 || path.is_empty() { return 0 }
+    provide {std.mem.Arena} {
+        let name=std.ffi.CStr.from_str(path) ?? return 0
+        let fd=SQLite.create(name,0xB01,384u32) // Darwin WRONLY | NOFOLLOW | CREAT | EXCL, 0600
+        if fd<0 { return 0 }
+        let _=SQLite.finish_file(fd)
+        if backup_db(conn.db,name) { return 1 }
+        let _=SQLite.remove_file(name)
+        0
+    }
+}
+
+priv fn exec_sql(db:u64,s:[u8]) -> bool needs {SQLite} {
+    provide {std.mem.Arena} {
+        let sql=std.ffi.CStr.from_bytes(s) ?? return false
+        SQLite.exec(db,sql,0,0,0)==0
+    }
+}
+
+priv fn scalar(db:u64,query:str,args:Vec<str>) -> Option<str> needs {SQLite,Native} {
+    if query.is_empty() || query.len()>2147483647 { return .None }
+    let stmt=0u64
+    if SQLite.prepare(db,query,query.len().to_i32(),mut stmt,0)!=0 || stmt==0 { return .None }
+    defer SQLite.finalize(stmt)
+    if SQLite.count(stmt).to_u64()!=args.len() { return .None }
+    for i in 0..args.len() {
+        let s=args[i]
+        if s.len()>2147483647 { return .None }
+        // SQLite distinguishes empty text from a NULL pointer.
+        let value=if s.is_empty() {" "} else {s.clone()}
+        if SQLite.bind(stmt,i.to_i32()+1,value,s.len().to_i32(),-1)!=0 { return .None }
+    }
+    let rc=SQLite.step(stmt)
+    if rc==101 { return .Some("") }
+    if rc!=100 { return .None }
+    let ptr=SQLite.column(stmt,0)
+    let n=SQLite.length(stmt,0).to_u64()
+    if n>33554432 || (n>0 && ptr==0) { return .None }
+    let result=copy_bytes(ptr,n)
+    if SQLite.step(stmt)!=101 { return .None }
+    .Some(std.text.from_utf8_lossy(result))
+}

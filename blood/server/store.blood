@@ -1,49 +1,151 @@
 namespace server
 
-priv shareable extern service System {
-    fn open(path:[u8]) -> i32 = "jv_open"
-    fn readonly(path:[u8]) -> i32 = "jv_readonly"
-    fn backup(path:[u8]) -> i32 = "jv_backup"
-    fn close() = "jv_close"
-    fn script(sql:[u8]) -> i32 = "jv_script"
-    fn query(sql:[u8],args:[u8]) = "jv_query"
-    fn size() -> u64 = "jv_size"
-    fn take(mut buf:[u8]) = "jv_take"
-    fn digest(x:[u8]) = "jv_digest"
-    fn token() = "jv_token"
-    fn uuid() = "jv_uuid"
-    fn now() -> u64 = "jv_now"
-    fn cache(key:[u8],data:[u8],ttl:u32) = "jv_cache"
-    fn legacy_md5(s:[u8]) = "jv_md5"
-    fn escape(s:[u8]) = "jv_escape"
-    fn account() -> i32 = "jv_account"
-    fn save_account(data:[u8]) -> i32 = "jv_save_account"
-    fn prompt(which:u32) = "jv_prompt"
-    fn seal(der:[u8],value:[u8]) = "jv_seal"
-    fn fetch(url:[u8], headers:[u8], body:[u8]) -> i32 = "jv_fetch"
-    fn inflate(input:[u8],zstd:bool) = "jv_inflate"
-    fn sleep_ms(n:u32) = "jv_sleep"
+priv struct Reply { status:i32=0, body:Vec<u8>=[] }
+priv struct Slot { key:str, data:Vec<u8>, expires:u64 }
+
+priv service System {
+    fn open(path:str) -> i32
+    fn readonly(path:str) -> i32
+    fn backup(path:str) -> i32
+    fn close()
+    fn script(sql:[u8]) -> i32
+    fn query(sql:str,args:Vec<str>) -> str
+    fn digest(x:[u8]) -> str
+    fn token() -> str
+    fn uuid() -> str
+    fn now() -> u64
+    fn cache(key:str,data:str,ttl:u32) -> str
+    fn legacy_md5(s:[u8]) -> str
+    fn account() -> str
+    fn save_account(data:[u8]) -> i32
+    fn prompt(which:u32) -> str
+    fn seal(der:[u8],value:[u8]) -> Vec<u8>
+    fn fetch(url:str,headers:str,body:[u8]) -> Reply
+    fn inflate(input:[u8],zstd:bool) -> Vec<u8>
+    fn sleep_ms(n:u32)
 }
 
-priv fn bytes() -> Vec<u8> needs {System} {
-    let data: Vec<u8> = []
-    data.resize_u8(System.size(),0)
-    System.take(mut data)
-    data
+priv fn cached(mut slots:Vec<Slot>,key:str,data:str,ttl:u32,now:u64) -> str {
+    if key.len()!=64 || data.len()>131072 { return "" }
+    let i=0u64
+    let oldest=0u64
+    while i<slots.len() {
+        if slots[i].expires<=now || (slots[i].key==key && ttl!=0) {
+            slots[i].data.truncate_zeroize(0)
+            let _=slots.remove(i) ?? return ""
+            continue
+        }
+        if slots[i].key==key { return std.text.from_utf8_lossy(slots[i].data) }
+        if slots[i].expires<slots[oldest].expires { oldest=i }
+        i+=1
+    }
+    if ttl==0 || data.is_empty() { return "" }
+    if slots.len()>=16 {
+        slots[oldest].data.truncate_zeroize(0)
+        let _=slots.remove(oldest) ?? return ""
+    }
+    slots.push(Slot {key:key.clone(),data:std.bytes.of_str(data),expires:now+ttl.to_u64()})
+    "1"
 }
 
-priv fn result() -> str needs {System} { std.text.from_utf8_lossy(bytes()) }
-priv fn uuid() -> str needs {System} { System.uuid()
-    result() }
-priv fn secret() -> str needs {System} { System.token()
-    result() }
-priv fn sha(value:str) -> str needs {System} { System.digest(value)
-    result() }
-
-priv fn sql(statement:str,args:Vec<str>) -> str needs {System} {
-    System.query(statement,std.json.encode(args))
-    result()
+priv fn release_conn(id:u64) {
+    let _=std.hot.box_into_inner<Connection>(id)
 }
+
+priv fn release_slots(id:u64) {
+    let slots=std.hot.box_into_inner<Vec<Slot>>(id)
+    for slot in mut slots { slot.data.truncate_zeroize(0) }
+}
+
+priv fn make_db() -> u64 { std.hot.box_new(Connection {}) }
+priv fn make_slots() -> u64 {
+    let slots:Vec<Slot>=[]
+    std.hot.box_new(move slots)
+}
+
+priv layer System.Live: System needs {SQLite,Native,Vendor,Transport,Codec} {
+    let db:u64=make_db()
+    let cache_id:u64=make_slots()
+    defer release_conn(db)
+    defer release_slots(cache_id)
+    fn open(path:str) -> i32 {
+        let .Some(conn)=std.hot.try_box_take<Connection>(db) else { return 0 }
+        let rc=db_open(mut conn,path,false)
+        std.hot.box_put(db,move conn)
+        rc
+    }
+    fn readonly(path:str) -> i32 {
+        let .Some(conn)=std.hot.try_box_take<Connection>(db) else { return 0 }
+        let rc=db_open(mut conn,path,true)
+        std.hot.box_put(db,move conn)
+        rc
+    }
+    fn close() {
+        let .Some(conn)=std.hot.try_box_take<Connection>(db) else { return }
+        db_close(mut conn)
+        std.hot.box_put(db,move conn)
+    }
+    fn backup(path:str) -> i32 {
+        let .Some(conn)=std.hot.try_box_take<Connection>(db) else { return 0 }
+        let rc=db_backup(conn,path)
+        std.hot.box_put(db,move conn)
+        rc
+    }
+    fn script(sql:[u8]) -> i32 {
+        let .Some(conn)=std.hot.try_box_take<Connection>(db) else { return 0 }
+        conn.failed=conn.failed || conn.db==0 || !exec_sql(conn.db,sql)
+        let rc=if conn.failed {0i32} else {1i32}
+        std.hot.box_put(db,move conn)
+        rc
+    }
+    fn query(sql:str,args:Vec<str>) -> str {
+        let .Some(conn)=std.hot.try_box_take<Connection>(db) else { return "" }
+        let result=""
+        if !conn.failed && conn.db!=0 {
+            if scalar(conn.db,sql,args) is .Some(value) { result=move value }
+            else { conn.failed=true }
+        }
+        std.hot.box_put(db,move conn)
+        result
+    }
+    fn digest(x:[u8]) -> str { hash_bytes(x,false) }
+    fn token() -> str {
+        let buf=[0u8;32]
+        Native.random(mut buf)
+        std.enc.hex_str(buf)
+    }
+    fn uuid() -> str {
+        let id=[0u8;16]
+        let out=[0u8;37]
+        Native.uuid(mut id)
+        Native.format(id,mut out)
+        std.text.from_utf8_lossy(out[0..36])
+    }
+    fn now() -> u64 { Native.time(0) }
+    fn cache(key:str,data:str,ttl:u32) -> str {
+        let .Some(slots)=std.hot.try_box_take<Vec<Slot>>(cache_id) else { return "" }
+        let value=cached(mut slots,key,data,ttl,Native.time(0))
+        std.hot.box_put(cache_id,move slots)
+        value
+    }
+    fn legacy_md5(s:[u8]) -> str { hash_bytes(s,true) }
+    fn account() -> str { account_read() }
+    fn save_account(data:[u8]) -> i32 { account_write(data) }
+    fn prompt(which:u32) -> str { prompt_user(which) }
+    fn seal(der:[u8],value:[u8]) -> Vec<u8> { envelope(der,value) }
+    fn fetch(url:str,headers:str,body:[u8]) -> Reply { send_request(url,headers,body) }
+    fn inflate(input:[u8],zstd:bool) -> Vec<u8> { decompress(input,zstd) }
+    fn sleep_ms(n:u32) {
+        let _=Native.sleep(Timespec { seconds:(n/1000).to_i64(),nanos:(n%1000).to_i64()*1000000 },0)
+    }
+}
+
+priv bundle Platform = { SQLite,Native,Vendor,Transport,Codec,System.Live }
+
+priv fn uuid() -> str needs {System} { System.uuid() }
+priv fn secret() -> str needs {System} { System.token() }
+priv fn sha(value:str) -> str needs {System} { System.digest(value) }
+priv fn sql(statement:str,args:Vec<str>) -> str needs {System} { System.query(statement,args) }
 
 priv fn setup() -> bool needs {System,std.sys.Fs} {
     for file in ["../migrations/001_core.sql","../migrations/002_reminders.sql","server/schema.sql"] {
@@ -61,7 +163,7 @@ priv fn put(key:str,value:str) needs {System} {
 }
 
 test "transactions roll back on a failed statement and bind literal text" {
-    provide {System,std.sys.Host} {
+    provide {Platform,std.sys.Host} {
         assert System.open(":memory:") == 1
         defer System.close()
         assert setup()

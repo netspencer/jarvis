@@ -1,0 +1,106 @@
+namespace server
+
+// Ecovacs login envelopes. All cryptographic operations and key generation
+// stay in the OpenSSL 3 EVP provider. No private key leaves its context.
+priv extern service Vendor {
+    fn parse(slot:u64,mut der:u64,n:i64) -> u64 = "d2i_PUBKEY"
+    fn kind(key:u64,name:std.ffi.CStr) -> i32 = "EVP_PKEY_is_a"
+    fn free_key(key:u64) = "EVP_PKEY_free"
+    fn context(key:u64,engine:u64) -> u64 = "EVP_PKEY_CTX_new"
+    fn free_ctx(ctx:u64) = "EVP_PKEY_CTX_free"
+    fn encrypt_init(ctx:u64) -> i32 = "EVP_PKEY_encrypt_init"
+    fn padding(ctx:u64,pad:i32) -> i32 = "EVP_PKEY_CTX_set_rsa_padding"
+    fn encrypt(ctx:u64,@ptr mut out:[u8],mut n:u64,input:[u8]) -> i32 = "EVP_PKEY_encrypt"
+    fn generator(lib:u64,name:std.ffi.CStr,props:u64) -> u64 = "EVP_PKEY_CTX_new_from_name"
+    fn keygen_init(ctx:u64) -> i32 = "EVP_PKEY_keygen_init"
+    fn group(ctx:u64,name:std.ffi.CStr) -> i32 = "EVP_PKEY_CTX_set_group_name"
+    fn generate(ctx:u64,mut key:u64) -> i32 = "EVP_PKEY_generate"
+    fn point(key:u64,name:std.ffi.CStr,@ptr mut out:[u8],cap:u64,mut n:u64) -> i32 = "EVP_PKEY_get_octet_string_param"
+    fn derive_init(ctx:u64) -> i32 = "EVP_PKEY_derive_init"
+    fn peer(ctx:u64,key:u64) -> i32 = "EVP_PKEY_derive_set_peer"
+    fn derive(ctx:u64,@ptr mut out:[u8],mut n:u64) -> i32 = "EVP_PKEY_derive"
+    fn kdf(id:i32,engine:u64) -> u64 = "EVP_PKEY_CTX_new_id"
+    fn sha256() -> u64 = "EVP_sha256"
+    fn digest(ctx:u64,md:u64) -> i32 = "EVP_PKEY_CTX_set_hkdf_md"
+    fn secret(ctx:u64,@ptr data:[u8],n:i32) -> i32 = "EVP_PKEY_CTX_set1_hkdf_key"
+    fn info(ctx:u64,@ptr data:[u8],n:i32) -> i32 = "EVP_PKEY_CTX_add1_hkdf_info"
+    fn aes() -> u64 = "EVP_CIPHER_CTX_new"
+    fn free_aes(ctx:u64) = "EVP_CIPHER_CTX_free"
+    fn gcm() -> u64 = "EVP_aes_256_gcm"
+    fn init(ctx:u64,cipher:u64,engine:u64,@ptr key:[u8],iv:u64) -> i32 = "EVP_EncryptInit_ex"
+    fn update(ctx:u64,out:u64,mut written:i32,@ptr msg:[u8],n:i32) -> i32 = "EVP_EncryptUpdate"
+    fn finish(ctx:u64,out:u64,mut written:i32) -> i32 = "EVP_EncryptFinal_ex"
+    fn tag(ctx:u64,cmd:i32,n:i32,out:u64) -> i32 = "EVP_CIPHER_CTX_ctrl"
+    fn clean(mut data:[u8]) = "OPENSSL_cleanse"
+}
+
+priv fn ephemeral() -> u64 needs {Vendor} {
+    let ctx=Vendor.generator(0,c"EC",0)
+    if ctx==0 { return 0 }
+    defer Vendor.free_ctx(ctx)
+    let key=0u64
+    if Vendor.keygen_init(ctx)<=0 || Vendor.group(ctx,c"prime256v1")<=0 ||
+        Vendor.generate(ctx,mut key)<=0 { return 0 }
+    key
+}
+
+priv fn session_key(local:u64,peer:u64,point:[u8],mut key:[u8]) -> bool needs {Vendor} {
+    let ctx=Vendor.context(local,0)
+    if ctx==0 { return false }
+    defer Vendor.free_ctx(ctx)
+    let shared=[0u8;32]
+    let n=32u64
+    if Vendor.derive_init(ctx)<=0 || Vendor.peer(ctx,peer)<=0 ||
+        Vendor.derive(ctx,mut shared,mut n)<=0 || n!=32 {
+        Vendor.clean(mut shared)
+        return false
+    }
+    let kdf=Vendor.kdf(1036,0) // NID_hkdf
+    defer Vendor.free_ctx(kdf)
+    let ok=kdf!=0 && Vendor.derive_init(kdf)>0 && Vendor.digest(kdf,Vendor.sha256())>0 &&
+        Vendor.secret(kdf,shared,32)>0 && Vendor.info(kdf,point,65)>0 &&
+        Vendor.derive(kdf,mut key,mut n)>0 && n==32
+    Vendor.clean(mut shared)
+    ok
+}
+
+priv fn envelope(der:[u8],value:[u8]) -> Vec<u8> needs {Vendor,Native} {
+    if der.is_empty() || der.len()>8192 || value.is_empty() || value.len()>1024 { return [] }
+    let addr=Native.address(der)
+    let peer=Vendor.parse(0,mut addr,der.len().to_i64())
+    if peer==0 { return [] }
+    defer Vendor.free_key(peer)
+    let out=buffer(2048)
+    if Vendor.kind(peer,c"RSA")==1 {
+        let ctx=Vendor.context(peer,0)
+        if ctx==0 { return [] }
+        defer Vendor.free_ctx(ctx)
+        let n=out.len()
+        if Vendor.encrypt_init(ctx)<=0 || Vendor.padding(ctx,1)<=0 ||
+            Vendor.encrypt(ctx,mut out,mut n,value)<=0 || n>out.len() { return [] }
+        out.truncate(n)
+        return out
+    }
+    if Vendor.kind(peer,c"EC")!=1 { return [] }
+    let local=ephemeral()
+    if local==0 { return [] }
+    defer Vendor.free_key(local)
+    let n=65u64
+    if Vendor.point(local,c"pub",mut out,65,mut n)!=1 || n!=65 { return [] }
+    let aes=Vendor.aes()
+    if aes==0 { return [] }
+    defer Vendor.free_aes(aes)
+    // Wire order: uncompressed point, 12-byte IV, ciphertext, 16-byte tag.
+    Native.random(mut out[65..77])
+    let base=Native.writable(mut out)
+    let key=[0u8;32]
+    let ok=session_key(local,peer,out,mut key) && Vendor.init(aes,Vendor.gcm(),0,key,base+65)==1
+    Vendor.clean(mut key)
+    let written=0i32
+    let tail=0i32
+    if !ok || Vendor.update(aes,base+77,mut written,value,value.len().to_i32())!=1 ||
+        written!=value.len().to_i32() || Vendor.finish(aes,base+77+value.len(),mut tail)!=1 ||
+        tail!=0 || Vendor.tag(aes,0x10,16,base+77+value.len())!=1 { return [] }
+    out.truncate(93+value.len())
+    out
+}

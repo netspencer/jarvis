@@ -2,10 +2,28 @@ Package {
     name: "server"
     entry: "server.main"
     ffi: Ffi {
-        symbols: ["jv_*"]
+        symbols: [
+            "CC_MD5", "CC_SHA256", "CFRelease", "EVP_CIPHER_CTX_ctrl", "EVP_CIPHER_CTX_free",
+            "EVP_CIPHER_CTX_new", "EVP_EncryptFinal_ex", "EVP_EncryptInit_ex", "EVP_EncryptUpdate",
+            "EVP_PKEY_CTX_add1_hkdf_info", "EVP_PKEY_CTX_free", "EVP_PKEY_CTX_new",
+            "EVP_PKEY_CTX_new_from_name", "EVP_PKEY_CTX_new_id", "EVP_PKEY_CTX_set1_hkdf_key",
+            "EVP_PKEY_CTX_set_group_name", "EVP_PKEY_CTX_set_hkdf_md", "EVP_PKEY_CTX_set_rsa_padding",
+            "EVP_PKEY_derive", "EVP_PKEY_derive_init", "EVP_PKEY_derive_set_peer", "EVP_PKEY_encrypt",
+            "EVP_PKEY_encrypt_init", "EVP_PKEY_free", "EVP_PKEY_generate",
+            "EVP_PKEY_get_octet_string_param", "EVP_PKEY_is_a", "EVP_PKEY_keygen_init", "EVP_aes_256_gcm",
+            "EVP_sha256", "OPENSSL_cleanse", "SecKeychainAddGenericPassword",
+            "SecKeychainFindGenericPassword", "SecKeychainItemDelete", "SecKeychainItemFreeContent",
+            "SecKeychainItemModifyAttributesAndData", "ZSTD_decompress", "arc4random_buf", "close",
+            "curl_easy_cleanup", "curl_easy_getinfo", "curl_easy_init", "curl_easy_perform",
+            "curl_easy_setopt", "curl_slist_append", "curl_slist_free_all", "d2i_PUBKEY", "fread",
+            "jarvis_address", "jarvis_writer", "lzma_alone_decoder", "lzma_code", "lzma_end", "memcpy",
+            "nanosleep", "open", "pclose", "popen", "sqlite3_backup_finish", "sqlite3_backup_init",
+            "sqlite3_backup_step", "sqlite3_bind_parameter_count", "sqlite3_bind_text",
+            "sqlite3_busy_timeout", "sqlite3_close_v2", "sqlite3_column_blob", "sqlite3_column_bytes",
+            "sqlite3_exec", "sqlite3_finalize", "sqlite3_open_v2", "sqlite3_prepare_v2", "sqlite3_step",
+            "time", "umask", "unlink", "uuid_generate_random", "uuid_unparse_lower",
+        ]
         macos: Link {
-            c_sources: ["platform.c"]
-            c_flags: ["-I/opt/homebrew/include"]
             libs: ["sqlite3","curl","lzma","zstd","crypto"]
             ld_flags: ["-L/opt/homebrew/lib"]
             frameworks: ["Security","CoreFoundation"]

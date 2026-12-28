@@ -107,8 +107,7 @@ priv fn turns(who:str,path:str,mime:str,raw:[u8],data:std.json.Value) -> http.Re
         let id=if audio {take.id.clone()} else {core.text(data,"turn_id")}
         if !turn_route("/api/turns/$id/stop",true) { return http.Response.empty(400) }
         let text=core.text(data,"text").trim()
-        System.digest(if audio {take.audio.view_of()} else {raw})
-        let hash=result()
+        let hash=System.digest(if audio {take.audio.view_of()} else {raw})
         let prev=sql("SELECT payload_hash FROM turns WHERE device_id=? AND turn_id=?",[who.clone(),id.clone()])
         if !prev.is_empty() {
             if prev!=hash { return http.Response.empty(409) }

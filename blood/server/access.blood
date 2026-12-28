@@ -71,7 +71,7 @@ priv fn pair(data:std.json.Value,tv:bool,cookie_name:str) -> http.Response needs
 }
 
 test "single use role restricted pairing and revocation" {
-    provide {System,std.sys.Host} {
+    provide {Platform,std.sys.Host} {
         assert System.open(":memory:") == 1
         defer System.close()
         assert setup()

@@ -69,7 +69,7 @@ priv fn display_api(who:str,path:str,msg:std.json.Value) -> http.Response needs 
 }
 
 test "a missing display acknowledgement never confirms presentation" {
-    provide {System,std.sys.Host} {
+    provide {Platform,std.sys.Host} {
         assert System.open(":memory:")==1
         defer System.close()
         assert setup()

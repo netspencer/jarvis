@@ -1,0 +1,91 @@
+namespace server
+
+// Synchronous FFI borrows only. The owner stays live until the native call returns.
+@export("jarvis_address")
+pub fn address(p:std.ffi.Ptr<u8>,n:std.ffi.CSize) -> u64 { p.raw() }
+
+@repr(C) @derive(Copy)
+priv struct Timespec { seconds:i64,nanos:i64 }
+
+priv extern service Native {
+    fn address(data:[u8]) -> u64 = "jarvis_address"
+    fn writable(mut data:[u8]) -> u64 = "jarvis_address"
+    fn copy(@ptr mut out:[u8],src:u64,n:u64) -> u64 = "memcpy"
+    fn random(mut out:[u8]) = "arc4random_buf"
+    fn uuid(@ptr mut out:[u8]) = "uuid_generate_random"
+    fn format(@ptr id:[u8],@ptr mut out:[u8]) = "uuid_unparse_lower"
+    fn time(p:u64) -> u64 = "time"
+    fn sleep(t:Timespec,rest:u64) -> i32 = "nanosleep"
+    fn sha(@ptr input:[u8],len:u32,@ptr mut out:[u8]) -> u64 = "CC_SHA256"
+    fn md5(@ptr input:[u8],len:u32,@ptr mut out:[u8]) -> u64 = "CC_MD5"
+    fn read_item(chain:u64,n:u32,name:std.ffi.CStr,m:u32,user:std.ffi.CStr,mut len:u32,mut data:u64,item:u64) -> i32 = "SecKeychainFindGenericPassword"
+    fn find_item(chain:u64,n:u32,name:std.ffi.CStr,m:u32,user:std.ffi.CStr,len:u64,data:u64,mut item:u64) -> i32 = "SecKeychainFindGenericPassword"
+    fn free_item(attrs:u64,data:u64) -> i32 = "SecKeychainItemFreeContent"
+    fn add(chain:u64,n:u32,name:std.ffi.CStr,m:u32,user:std.ffi.CStr,len:u32,@ptr data:[u8],item:u64) -> i32 = "SecKeychainAddGenericPassword"
+    fn update(item:u64,attrs:u64,len:u32,@ptr data:[u8]) -> i32 = "SecKeychainItemModifyAttributesAndData"
+    fn delete(item:u64) -> i32 = "SecKeychainItemDelete"
+    fn release(item:u64) = "CFRelease"
+    fn pipe(cmd:std.ffi.CStr,mode:std.ffi.CStr) -> u64 = "popen"
+    fn read(@ptr mut dest:[u8],size:u64,n:u64,file:u64) -> u64 = "fread"
+    fn finish(file:u64) -> i32 = "pclose"
+}
+
+priv fn buffer(n:u64) -> Vec<u8> {
+    let v:Vec<u8>=[]
+    v.resize_u8(n,0)
+    v
+}
+
+priv fn copy_bytes(src:u64,n:u64) -> Vec<u8> needs {Native} {
+    if n==0 || src==0 || n>33554432 { return [] }
+    let out=buffer(n)
+    let _=Native.copy(mut out,src,n)
+    out
+}
+
+priv fn hash_bytes(input:[u8],legacy:bool) -> str needs {Native} {
+    if input.len()>4294967295 { return "" }
+    let out=buffer(if legacy {16} else {32})
+    let _=if legacy {Native.md5(input,input.len().to_u32(),mut out)}
+        else {Native.sha(input,input.len().to_u32(),mut out)}
+    std.enc.hex_str(out)
+}
+
+priv fn account_read() -> str needs {Native} {
+    let n=0u32
+    let data=0u64
+    if Native.read_item(0,14,c"Jarvis Ecovacs",2,c"US",mut n,mut data,0)!=0 { return "" }
+    let raw=copy_bytes(data,n.to_u64())
+    let _=Native.free_item(0,data)
+    let value=std.text.from_utf8_lossy(raw)
+    raw.truncate_zeroize(0)
+    value
+}
+
+priv fn account_write(data:[u8]) -> i32 needs {Native} {
+    let item=0u64
+    let rc=Native.find_item(0,14,c"Jarvis Ecovacs",2,c"US",0,0,mut item)
+    let n=data.len().to_u32()
+    if rc== -25300 && n>0 { return Native.add(0,14,c"Jarvis Ecovacs",2,c"US",n,data,0) }
+    if rc!=0 { return rc }
+    defer Native.release(item)
+    if n==0 { Native.delete(item) } else { Native.update(item,0,n,data) }
+}
+
+priv fn prompt_user(which:u32) -> str needs {Native} {
+    let cmd=match which {
+        0 => c"/usr/bin/osascript -e 'text returned of (display dialog \"Ecovacs US email\" with title \"Jarvis\" default answer \"\")'"
+        1 => c"/usr/bin/osascript -e 'text returned of (display dialog \"Ecovacs password\" with title \"Jarvis\" default answer \"\" with hidden answer)'"
+        2 => c"/usr/bin/osascript -e 'text returned of (display dialog \"Ecovacs verification code\" with title \"Jarvis\" default answer \"\" with hidden answer)'"
+        _ => return ""
+    }
+    let pipe=Native.pipe(cmd,c"r")
+    if pipe==0 { return "" }
+    let value=buffer(1024)
+    let n=Native.read(mut value,1,1024,pipe)
+    let s=if Native.finish(pipe)==0 && n>0 && n<1024 && value[n-1]==10 {
+        std.text.from_utf8_lossy(value[0..n-1])
+    } else {""}
+    value.truncate_zeroize(0)
+    s
+}
