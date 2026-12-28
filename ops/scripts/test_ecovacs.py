@@ -4,6 +4,8 @@
 # ///
 """Run with uv run ops/scripts/test_ecovacs.py."""
 import io
+import json
+import tempfile
 import runpy
 import unittest
 from contextlib import redirect_stdout
@@ -53,6 +55,16 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
         with redirect_stdout(io.StringIO()) as output:
             await script["compare_profiles"](client)
         self.assertEqual(output.getvalue(), "Related UI classes twunby\n")
+
+    def test_publish_only_exports_readings_and_replaces_previous_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "status.json"
+            for level in (100, 0):
+                script["publish"](path, dict(battery=level, state="docked", station="drying_mop", did="private"))
+                snapshot = json.loads(path.read_text())
+                self.assertGreater(snapshot.pop("observed_at"), 0)
+                self.assertEqual(snapshot, dict(battery=level, state="docked", station="drying_mop"))
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_error_redaction(self):
         exc = script["AuthenticationError"](

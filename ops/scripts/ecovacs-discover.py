@@ -6,7 +6,10 @@
 
 import argparse
 import asyncio
+import json
 import logging
+import tempfile
+import time
 import re
 import secrets
 import sys
@@ -83,7 +86,7 @@ class Readings:
             self.offline = True
 
 
-async def read_status(auth, devices):
+async def read_status(auth, devices, *, quiet=False):
     matches = [device for device in devices if device.get("class") == T90S]
     if len(matches) != 1:
         print(f"Expected one {T90S} vacuum, found {len(matches)}. Skipping status.")
@@ -94,10 +97,44 @@ async def read_status(auth, devices):
         if readings.offline:
             print("Vacuum reported offline.")
             break
-        if not result.device_reached:
+        if not result.device_reached and not quiet:
             print(f"{query.NAME} returned no usable reading.")
     battery = f"{readings.battery}%" if readings.battery is not None else "unknown"
-    print(f"Battery {battery} | Robot {readings.robot or 'unknown'} | Station {readings.station or 'unknown'}")
+    if not quiet:
+        print(f"Battery {battery} | Robot {readings.robot or 'unknown'} | Station {readings.station or 'unknown'}")
+    return {
+        "state": "unavailable" if readings.offline else readings.robot or "unknown",
+        "battery": None if readings.offline else readings.battery,
+        "station": None if readings.offline else readings.station,
+    }
+
+
+def publish(path, status):
+    # Restrict output to observations. Never serialize an account or device object.
+    snapshot = {key: status[key] for key in ("battery", "state", "station")}
+    snapshot["observed_at"] = int(time.time())
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        temp = Path(file.name)
+        json.dump(snapshot, file)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+async def watch_status(auth, devices, path):
+    print("Reading vacuum status every 30 seconds. Press Ctrl-C to stop.", flush=True)
+    while True:
+        try:
+            async with asyncio.timeout(25):
+                status = await read_status(auth, devices, quiet=True)
+        except TimeoutError:
+            print("Status timed out. Waiting for the next refresh.", flush=True)
+        else:
+            if status is None:
+                raise SystemExit("Cannot select one T90S OMNI.")
+            publish(path, status)
+        await asyncio.sleep(30)
 
 
 async def compare_profiles(client):
@@ -118,7 +155,7 @@ async def compare_profiles(client):
         print(explain_error("catalog lookup", exc))
 
 
-async def discover(status=False):
+async def discover(status=False, watch=None):
     country = input("Account country code (e.g. US): ").strip().upper()
     if not re.fullmatch("[A-Z]{2}", country):
         raise SystemExit("Enter a two-letter country code.")
@@ -154,21 +191,28 @@ async def discover(status=False):
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", model):
                 model = "unknown"
             print(f"Device class {model} ({support})")
-        if status:
+        if watch:
+            await watch_status(auth, [device for device, _ in rows], watch)
+        elif status:
             await read_status(auth, [device for device, _ in rows])
             await compare_profiles(client)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--status", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--watch", action="store_true", help="Publish read-only status for Jarvis until stopped")
+    mode.add_argument("--status", action="store_true",
                         help="Read battery, charge and work state for one sxbjy2 vacuum")
     args = parser.parse_args()
     if not sys.stdin.isatty():
         raise SystemExit("Use an interactive terminal.")
     warnings.simplefilter("error", GetPassWarning)
     logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
+    target = Path.home() / ".config/jarvis/ecovacs-status.json" if args.watch else None
     try:
-        asyncio.run(discover(args.status))
+        asyncio.run(discover(args.status, target))
+    except KeyboardInterrupt:
+        print("Stopped.")
     except Exception as exc:
         sys.exit(f"Discovery failed ({type(exc).__name__}). Check account region and sign-in.")
