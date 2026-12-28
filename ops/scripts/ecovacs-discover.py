@@ -1,10 +1,9 @@
 # /// script
 # requires-python = ">=3.14,<3.15"
-# dependencies = ["deebot-client==18.9.0"]
+# dependencies = ["deebot-client @ https://github.com/DeebotUniverse/client.py/archive/35173e72d9582263c418e878b1796e8225b5d4c5.tar.gz"]
 # ///
 """Run with uv run ops/scripts/ecovacs-discover.py. Lists classes only, no robot commands."""
 
-import argparse
 import asyncio
 import logging
 import re
@@ -50,33 +49,30 @@ def explain_error(stage, exc):
             return prefix + ". Rate limited. Wait before requesting another code."
         if "latest version" in message:
             return prefix + ". Ecovacs requested a newer client."
-        if stage == "email request":
-            return prefix + ". If a code arrived, run again with --existing-code."
     if isinstance(exc, aiohttp.ClientResponseError):
         prefix += f", HTTP {exc.status}"
     return prefix + "."
 
 
-async def discover(existing_code=False):
+async def discover():
     country = input("Account country code (e.g. US): ").strip().upper()
     if not re.fullmatch("[A-Z]{2}", country):
         raise SystemExit("Enter a two-letter country code.")
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
         config = create_rest_config(session=session, device_id=client_id(), alpha_2_country=country)
         email = input("Ecovacs email: ").strip()
-        auth = Authenticator(config, email, md5(getpass("Ecovacs password: ")))
+        password = getpass("Ecovacs password: ")
+        auth = Authenticator(config, email, md5(password), use_login2=True, password=password)
         stage = "login"
         try:
-            if not existing_code:
-                try:
-                    await auth.authenticate()
-                except DeviceVerificationRequiredError:
-                    stage = "email request"
-                    if input("Request an Ecovacs verification email? [y/N] ").lower() != "y":
-                        raise SystemExit("Verification cancelled.")
-                    await auth.request_device_verification_code()
-                    existing_code = True
-            if existing_code:
+            try:
+                await auth.authenticate()
+            except DeviceVerificationRequiredError:
+                # The email challenge belongs to this login session.
+                stage = "email request"
+                if input("Request an Ecovacs verification email? [y/N] ").lower() != "y":
+                    raise SystemExit("Verification cancelled.")
+                await auth.request_device_verification_code()
                 stage = "email verification"
                 await auth.verify_device(getpass("Email code: "))
             stage = "device listing"
@@ -100,10 +96,7 @@ if __name__ == "__main__":
         raise SystemExit("Use an interactive terminal.")
     warnings.simplefilter("error", GetPassWarning)
     logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--existing-code", action="store_true",
-                        help="Use a code already sent for this client without requesting another")
     try:
-        asyncio.run(discover(parser.parse_args().existing_code))
+        asyncio.run(discover())
     except Exception as exc:
         sys.exit(f"Discovery failed ({type(exc).__name__}). Check account region and sign-in.")
