@@ -328,6 +328,7 @@ pub fn build_control_router(state: AppState) -> Router {
         .route("/api/auth/logout", post(control_logout))
         .route("/api/snapshot", get(control_snapshot))
         .route("/api/vacuum/rooms", get(control_vacuum_rooms))
+        .route("/api/vacuum/history", get(control_vacuum_history))
         .route("/api/vacuum/model/{revision}", get(control_vacuum_model))
         .route("/api/vacuum/map", get(control_vacuum_map))
         .route("/api/vacuum", get(control_vacuum))
@@ -702,6 +703,34 @@ async fn control_vacuum_rooms(
     let body = serde_json::json!({"revision":layout.revision,"rooms":layout.rooms,"has_model":has_model,
         "viewBox":layout.view_box,"last_request":last_request});
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(body)).into_response())
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedRoute {
+    revision: String,
+    saved_at: i64,
+    points: Vec<(f64, f64, bool)>,
+}
+
+async fn control_vacuum_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    check_origin(&headers, &state.control_origins, false)?;
+    authenticate_controller(&state, &headers).await?;
+    let missing = || ApiError::new(StatusCode::NOT_FOUND, "No route history.");
+    let path = state
+        .config
+        .ecovacs_status_file
+        .as_ref()
+        .ok_or_else(missing)?
+        .with_file_name("ecovacs-history.json");
+    let routes: Vec<SavedRoute> = match tokio::fs::read(path).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| missing())?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(_) => return Err(missing()),
+    };
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(routes)).into_response())
 }
 
 fn model_path(state: &AppState, revision: &str) -> Option<std::path::PathBuf> {

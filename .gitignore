@@ -55,5 +55,6 @@ __pycache__/
 ecovacs-client-id
 ecovacs-map.svg
 ecovacs-status.json
+ecovacs-history.json
 ecovacs-rooms.sock
 ecovacs-*.glb

@@ -67,6 +67,19 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tracking.positions["robot"], [-20, 10])
         self.assertEqual(tracking.points, [[-20, 10, False], [-19, 11, True]])
 
+    def test_history_is_private_newest_first_and_bounded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ecovacs-status.json"
+            history = path.with_name("ecovacs-history.json")
+            track = script["Tracking"](script["RotationAngle"].DEG_90, "abc")
+            for i in range(12):
+                track.points = [[0, 1, False], [i, 1, True]]
+                script["save_route"](path, track)
+                script["save_route"](path, track)
+            rows = json.loads(history.read_text())
+            self.assertEqual([r["points"][1][0] for r in rows], list(range(11, 1, -1)))
+            self.assertEqual(history.stat().st_mode & 0o777, 0o600)
+
     def test_map_uses_area_keys_not_room_order(self):
         plan = SimpleNamespace(info="test", maps=[SimpleNamespace(id="floor")],
                                rooms=[SimpleNamespace(id=4, name="Kitchen"), SimpleNamespace(id=7, name="")])
@@ -99,6 +112,7 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
             auth.post_authenticated.assert_not_called()
             status.return_value={"state": "docked"}
             self.assertEqual(await ctl.clean(selection), "accepted")
+            self.assertTrue(ctl.refresh.is_set())
             self.assertEqual(await ctl.clean(selection), "busy")
         auth.post_authenticated.assert_awaited_once()
         payload = auth.post_authenticated.await_args.args[1]

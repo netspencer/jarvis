@@ -746,6 +746,18 @@ async fn room_bridge_limits_targets_and_replays_without_redispatch() {
     let base = format!("http://{}", servers.control_addr);
     let url = format!("{base}/api/vacuum/rooms");
     let model = format!("{base}/api/vacuum/model");
+    let history = format!("{base}/api/vacuum/history");
+    let routes =
+        json!([{"revision":"abc","saved_at":100,"points":[[1.0,2.0,false],[3.0,4.0,true]]}]);
+    std::fs::write(
+        folder.path().join("ecovacs-history.json"),
+        routes.to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        Client::new().get(&history).send().await.unwrap().status(),
+        401
+    );
     std::fs::write(folder.path().join("ecovacs-abc.glb"), b"glTF").unwrap();
     std::fs::write(folder.path().join("ecovacs-def.glb"), b"old").unwrap();
     assert_eq!(
@@ -768,6 +780,9 @@ async fn room_bridge_limits_targets_and_replays_without_redispatch() {
             .status(),
         404
     );
+    let saved = phone.get(&history).send().await.unwrap();
+    assert_eq!(saved.headers()["cache-control"], "private, no-store");
+    assert_eq!(saved.json::<Value>().await.unwrap(), routes);
     let asset = phone.get(format!("{model}/abc")).send().await.unwrap();
     assert_eq!(asset.headers()["cache-control"], "private, no-store");
     assert_eq!(asset.headers()["content-type"], "model/gltf-binary");

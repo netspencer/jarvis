@@ -147,6 +147,10 @@ def publish(path, status):
     if "tracking" in status:
         snapshot["tracking"] = status["tracking"]
     snapshot["observed_at"] = int(time.time())
+    write_private(path, snapshot)
+
+
+def write_private(path, snapshot):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
         temp = Path(file.name)
         json.dump(snapshot, file)
@@ -154,6 +158,17 @@ def publish(path, status):
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def save_route(path, tracking):
+    if len(tracking.points) < 2:
+        return
+    history = path.with_name("ecovacs-history.json")
+    routes = json.loads(history.read_text()) if history.exists() else []
+    if routes and routes[0]["revision"] == tracking.revision and routes[0]["points"] == tracking.points:
+        return
+    route = {"revision": tracking.revision, "saved_at": int(time.time()), "points": tracking.points}
+    write_private(history, [route, *routes[:9]])
 
 
 class Tracking:
@@ -192,14 +207,16 @@ class Tracking:
         active = state in ("cleaning", "paused", "returning")
         if active and not self.active:
             self.points.clear()
-        self.active = active
+        finished = self.active and state in ("idle", "docked")
+        if active or finished:
+            self.active = active
         await GetPos().execute(auth, device, self)
-        if active or not self.points:
+        if active or finished or not self.points:
             await GetMapTrace(len(self.points)).execute(auth, device, self)
         return {"revision": self.revision, **self.positions, "points": self.points}
 
 
-async def watch_status(auth, devices, path, tracking=None):
+async def watch_status(auth, devices, path, tracking=None, control=None):
     print("Reading vacuum status. Press Ctrl-C to stop.", flush=True)
     while True:
         try:
@@ -211,13 +228,27 @@ async def watch_status(auth, devices, path, tracking=None):
             if status is None:
                 raise SystemExit("Cannot select one T90S OMNI.")
             if tracking:
+                was_active = tracking.active
                 try:
                     async with asyncio.timeout(15):
                         status["tracking"] = await tracking.update(auth, devices[0], status["state"])
                 except Exception as exc:
                     print("Position update failed", type(exc).__name__, flush=True)
+                if was_active and not tracking.active:
+                    try:
+                        save_route(path, tracking)
+                    except (OSError, ValueError, KeyError):
+                        print("Could not save route history.", flush=True)
             publish(path, status)
-        await asyncio.sleep(6 if tracking and tracking.active else 30)
+        if control is None:
+            await asyncio.sleep(30)
+            continue
+        delay = 2 if tracking.active else 5 if time.monotonic() < control.pending_until else 30
+        try:
+            await asyncio.wait_for(control.refresh.wait(), delay)
+            control.refresh.clear()
+        except TimeoutError:
+            pass
 
 
 class FloorPlan:
@@ -298,6 +329,7 @@ class RoomControl:
     def __init__(self, auth, device, layout):
         self.auth, self.device, self.layout = auth, device, layout
         self.pending_until = 0
+        self.refresh = asyncio.Event()
         self.busy = False
 
     async def clean(self, request):
@@ -326,6 +358,8 @@ class RoomControl:
             return "accepted" if result.device_reached else "uncertain"
         finally:
             self.busy = False
+            if self.pending_until > time.monotonic():
+                self.refresh.set()
 
     async def handle(self, reader, writer):
         try:
@@ -355,7 +389,7 @@ async def serve_rooms(auth, device, layout, path, angle):
     socket_path.chmod(0o600)
     print("Room bridge ready.", flush=True)
     async with server:
-        await watch_status(auth, [device], path, Tracking(angle, layout["revision"]))
+        await watch_status(auth, [device], path, Tracking(angle, layout["revision"]), control)
 
 
 async def compare_profiles(client):
