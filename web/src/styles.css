@@ -1297,3 +1297,33 @@ code {
 .cleaning-detail dt, .cleaning-detail small { color: var(--text-muted); }
 .cleaning-detail dd { font-weight: 600; margin: 0; }
 .cleaning-detail p { margin: 0 0 4px; font-variant-numeric: tabular-nums; }
+
+.room-heading, .room-grid { display:flex; flex-wrap:wrap; align-items:center; gap:16px; justify-content:space-between; }
+.room-heading { margin-bottom:16px; }
+.room-heading h2 { font-size:1.4rem; margin:4px 0 0; }
+.room-state { text-transform:capitalize; color:var(--text-muted); font-weight:600; }
+.floor-plan { flex:1 1 245px; height:390px; min-width:0; max-width:100%; padding:16px; border-radius:12px;
+  background:radial-gradient(#cfdceb .8px,transparent 1px) center/14px 14px,#f5f8fc; }
+.floor-plan > g { cursor:pointer; }
+.floor-plan path { fill:#d4e5f6; stroke:#6786a6; stroke-width:1.4; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
+.floor-plan > g:nth-child(even) path { fill:#cce9e6; }
+.floor-plan > g:hover path { fill:#adcff9; }
+.floor-plan > g.is-room-selected path { fill:#77b5ff; stroke:#1354ae; stroke-width:2.5; }
+.floor-plan circle { fill:white; }
+.floor-plan text { font:600 7px system-ui; fill:#1a3c5e; }
+.floor-plan .is-room-selected circle { fill:#164ea6; }
+.floor-plan .is-room-selected text { fill:white; }
+.room-choices { flex:1 1 230px; display:grid; gap:7px; }
+.room-choices button { min-height:44px; }
+.room-choices button[aria-pressed] { background:var(--surface); color:var(--text); display:flex; align-items:center;
+  gap:10px; padding:8px 12px; text-align:left; font:inherit; border:1px solid var(--border); border-radius:9px; cursor:pointer; overflow-wrap:anywhere; }
+.room-choices button[aria-pressed=true] { border-color:var(--primary); background:#edf5ff; }
+.room-choices span { min-width:24px; text-align:center; color:var(--primary); font-weight:650; }
+.room-choices small { text-align:center; font-size:.8rem; }
+.room-result { margin:12px 0 0; }
+@media (max-width:600px) {
+  .room-choices { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .room-choices .btn, .room-choices small { grid-column:1/-1; }
+  .room-choices button[aria-pressed] { padding:6px; gap:3px; font-size:.89rem; }
+  .floor-plan { height:320px; }
+}

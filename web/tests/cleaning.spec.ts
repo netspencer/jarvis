@@ -35,3 +35,38 @@ test('a paired phone shows observed vacuum state and sends only the chosen actio
     await server.stop();
   }
 });
+
+test('room selection previews the right name and sends one explicit clean', async ({ page }) => {
+  const server = await DisposableJarvisServer.start();
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await pairControllerPage(page, server, 'Room phone');
+    await page.route('**/api/auth/status', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ json: { ...await response.json(), vacuum_enabled: true, vacuum_control: false } });
+    });
+    await page.route('**/api/vacuum', route => route.fulfill({ json: { state: 'docked', battery: 99 } }));
+    await page.route('**/api/vacuum/rooms', route => route.fulfill({ json: {
+      revision: 'abc', viewBox: '0 0 100 100', rooms: [
+        {id: 7, name: 'Room 7', path: 'M0 0H50V100H0Z'},
+        {id: 4, name: 'Kitchen', path: 'M50 0H100V100H50Z'},
+      ]
+    } }));
+    const sent: unknown[] = [];
+    await page.route('**/api/commands', async route => {
+      const { operation, args } = route.request().postDataJSON();
+      sent.push({operation, args});
+      await route.fulfill({ json: { operation, message: 'Accepted', status: 'accepted_unconfirmed_state' } });
+    });
+    await page.reload();
+    await page.getByTestId('room-path-4').click();
+    const button = page.getByRole('button', { name: 'Clean Kitchen' });
+    await expect(button).toBeEnabled();
+    expect(sent).toEqual([]);
+    await button.click();
+    await expect(page.getByText('Waiting for vacuum')).toBeDisabled();
+    expect(sent).toEqual([{operation: 'vacuum.clean_room', args: { room_id: 4, revision: 'abc' }}]);
+  } finally {
+    await server.stop();
+  }
+});

@@ -14,6 +14,7 @@ import type {
   StopTurnResponse,
   TestCardResponse,
   TurnResponse,
+  RoomLayout,
   VacuumStatus,
   WsConnectionState,
 } from './types';
@@ -111,6 +112,10 @@ export function pairController(code: string): Promise<PairResponse> {
 
 export async function logoutController(): Promise<void> {
   await fetchJson<unknown>('/api/auth/logout', { method: 'POST' });
+}
+
+export function getVacuumRooms(signal: AbortSignal): Promise<RoomLayout> {
+  return fetchJson<RoomLayout>('/api/vacuum/rooms', { signal, cache: 'no-store' });
 }
 
 export function getVacuumStatus(signal: AbortSignal): Promise<VacuumStatus> {

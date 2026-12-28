@@ -68,9 +68,16 @@ export type OperationName =
   | 'reminders.acknowledge'
   | 'reminders.cancel'
   | 'vacuum.command'
+  | 'vacuum.clean_room'
   | 'home.activate_scene';
 
 export type RunCommand = (operation: OperationName, args: Record<string, unknown>) => Promise<OperationReceipt | null>;
+
+export interface RoomLayout {
+  viewBox: string;
+  revision: string;
+  rooms: { id: number; name: string; path: string }[];
+}
 
 export interface VacuumStatus {
   station?: 'idle' | 'washing_mop' | 'drying_mop' | 'emptying_dustbin' | 'unknown';

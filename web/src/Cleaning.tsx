@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { RoomMap } from './RoomMap';
 import { ApiError, getVacuumStatus } from './api';
 import type { RunCommand, VacuumStatus } from './types';
 
@@ -63,7 +64,10 @@ export function Cleaning({ runCommand, onUnauthorized, canControl, hasMap }: Pro
   const cleaning = state === 'cleaning';
   if (!canControl) {
     return (
-      <section className="card cleaning-panel" data-testid="cleaning-section">
+      <section className="card" data-testid="cleaning-section">
+        <RoomMap robot={robot} runCommand={runCommand} onUnauthorized={onUnauthorized}
+          onRefresh={() => setRefresh(value => value + 1)}
+          fallback={<div className="cleaning-panel">
         {hasMap && !mapFailed && (
           <img className="cleaning-map" alt="Saved floor plan from the T90S OMNI"
             src="/api/vacuum/map" onError={() => setMapFailed(true)} />
@@ -78,8 +82,9 @@ export function Cleaning({ runCommand, onUnauthorized, canControl, hasMap }: Pro
           <p className="muted">{robot?.observed_at
             ? 'Status at ' + new Date(robot.observed_at * 1000).toLocaleTimeString()
             : 'Waiting for a recent reading'}</p>
-          <small>Read only{hasMap && !mapFailed ? ' · Map saved at sign-in' : ''}</small>
+          <small>ECOVACS direct</small>
         </div>
+        </div>} />
       </section>
     );
   }
