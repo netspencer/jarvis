@@ -6,6 +6,8 @@ export interface ControllerAuthStatus {
   profile: 'dev' | 'live';
   cloud_voice_enabled: boolean;
   vacuum_enabled: boolean;
+  vacuum_control: boolean;
+  vacuum_map: boolean;
   home_scene_name: string | null;
 }
 
@@ -71,6 +73,8 @@ export type OperationName =
 export type RunCommand = (operation: OperationName, args: Record<string, unknown>) => Promise<OperationReceipt | null>;
 
 export interface VacuumStatus {
+  station?: 'idle' | 'washing_mop' | 'drying_mop' | 'emptying_dustbin' | 'unknown';
+  observed_at?: number;
   state: 'cleaning' | 'docked' | 'idle' | 'paused' | 'returning' | 'error' | 'unavailable' | 'unknown';
   battery: number | null;
 }

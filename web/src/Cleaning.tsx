@@ -2,12 +2,19 @@ import { useEffect, useState } from 'react';
 import { ApiError, getVacuumStatus } from './api';
 import type { RunCommand, VacuumStatus } from './types';
 
+const stationLabels = {
+  idle: 'Idle', washing_mop: 'Washing mop', drying_mop: 'Drying mop',
+  emptying_dustbin: 'Emptying dustbin', unknown: 'Unknown',
+};
+
 interface Props {
+  canControl: boolean;
+  hasMap: boolean;
   runCommand: RunCommand;
   onUnauthorized: () => void;
 }
 
-export function Cleaning({ runCommand, onUnauthorized }: Props) {
+export function Cleaning({ runCommand, onUnauthorized, canControl, hasMap }: Props) {
   const [robot, setRobot] = useState<VacuumStatus | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,8 +58,31 @@ export function Cleaning({ runCommand, onUnauthorized }: Props) {
   }
 
   const state = robot?.state;
+  const [mapFailed, setMapFailed] = useState(false);
   const available = state && !['unavailable', 'unknown', 'error'].includes(state);
   const cleaning = state === 'cleaning';
+  if (!canControl) {
+    return (
+      <section className="card cleaning-panel" data-testid="cleaning-section">
+        {hasMap && !mapFailed && (
+          <img className="cleaning-map" alt="Saved floor plan from the T90S OMNI"
+            src="/api/vacuum/map" onError={() => setMapFailed(true)} />
+        )}
+        <div className="cleaning-detail">
+          <span className="cleaning-caption">ECOVACS · T90S OMNI</span>
+          <h2>{state ? state.charAt(0).toUpperCase() + state.slice(1) : failed ? 'Status unavailable' : 'Checking vacuum…'}</h2>
+          <dl aria-live="polite">
+            <div><dt>Station</dt><dd>{robot?.station ? stationLabels[robot.station] : 'Unknown'}</dd></div>
+            <div><dt>Battery</dt><dd>{robot?.battery == null ? 'Unknown' : robot.battery + '%'}</dd></div>
+          </dl>
+          <p className="muted">{robot?.observed_at
+            ? 'Status at ' + new Date(robot.observed_at * 1000).toLocaleTimeString()
+            : 'Waiting for a recent reading'}</p>
+          <small>Read only{hasMap && !mapFailed ? ' · Map saved at sign-in' : ''}</small>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="card" data-testid="cleaning-section">
       <div className="section-header">

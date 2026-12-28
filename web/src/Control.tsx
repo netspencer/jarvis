@@ -135,7 +135,7 @@ export const Control: React.FC = () => {
             role: null,
             profile: 'dev',
             cloud_voice_enabled: false,
-            vacuum_enabled: false,
+            vacuum_enabled: false, vacuum_control: false, vacuum_map: false,
             home_scene_name: null,
           },
     );
@@ -183,7 +183,7 @@ export const Control: React.FC = () => {
           role: null,
           profile: 'dev',
           cloud_voice_enabled: false,
-          vacuum_enabled: false,
+          vacuum_enabled: false, vacuum_control: false, vacuum_map: false,
           home_scene_name: null,
         });
       })
@@ -826,6 +826,10 @@ export const Control: React.FC = () => {
       </header>
 
       <main className="control-main">
+        {auth.vacuum_enabled && (
+          <Cleaning canControl={auth.vacuum_control} hasMap={auth.vacuum_map}
+            runCommand={runCommand} onUnauthorized={handleUnauthorized} />
+        )}
         {/* Display Availability & TV Controls */}
         <section className="card display-bar" data-testid="display-control-bar">
           <div className="display-bar-status">
@@ -1081,9 +1085,6 @@ export const Control: React.FC = () => {
           )}
         </section>
 
-        {auth.vacuum_enabled && (
-          <Cleaning runCommand={runCommand} onUnauthorized={handleUnauthorized} />
-        )}
         <Groceries groceries={groceries} revision={revision} runCommand={runCommand} />
         {auth.home_scene_name && <Lighting name={auth.home_scene_name} runCommand={runCommand} />}
 

@@ -10,7 +10,7 @@ test('a paired phone shows observed vacuum state and sends only the chosen actio
     await expect(panel).toHaveCount(0);
     await page.route('**/api/auth/status', async route => {
       const response = await route.fetch();
-      await route.fulfill({ response, json: { ...await response.json(), vacuum_enabled: true } });
+      await route.fulfill({ response, json: { ...await response.json(), vacuum_enabled: true, vacuum_control: true } });
     });
     let state = 'docked';
     await page.route('**/api/vacuum', route => route.fulfill({ json: { state, battery: 75 } }));
