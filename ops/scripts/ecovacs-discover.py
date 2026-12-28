@@ -160,14 +160,14 @@ async def discover(status=False):
 
 
 if __name__ == "__main__":
-    if not sys.stdin.isatty():
-        raise SystemExit("Use an interactive terminal.")
-    warnings.simplefilter("error", GetPassWarning)
-    logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--status", action="store_true",
                         help="Read battery, charge and work state for one sxbjy2 vacuum")
     args = parser.parse_args()
+    if not sys.stdin.isatty():
+        raise SystemExit("Use an interactive terminal.")
+    warnings.simplefilter("error", GetPassWarning)
+    logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
     try:
         asyncio.run(discover(args.status))
     except Exception as exc:
