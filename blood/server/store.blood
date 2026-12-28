@@ -2,6 +2,8 @@ namespace server
 
 priv shareable extern service System {
     fn open(path:[u8]) -> i32 = "jv_open"
+    fn readonly(path:[u8]) -> i32 = "jv_readonly"
+    fn backup(path:[u8]) -> i32 = "jv_backup"
     fn close() = "jv_close"
     fn script(sql:[u8]) -> i32 = "jv_script"
     fn query(sql:[u8],args:[u8]) = "jv_query"

@@ -59,6 +59,16 @@ test('standalone Blood services pair, persist, synchronize, revoke and reject cr
     await expect.poll(async () => (await (await api.get(home+'/api/snapshot')).json()).display.active_card).toBe('groceries');
     await client.getByText('Dismiss',{exact:true}).click();
     await expect(tv.getByText('Cereal')).toHaveCount(0);
+    const backup=path.join(dir,'backup.sqlite');
+    const restored=path.join(dir,'restored.sqlite');
+    expect(cli('backup',backup)).toContain('Backup ready');
+    expect(cli('backup',backup)).toContain('Backup failed');
+    const recover=(...args:string[]) => execFileSync(binary,args,{cwd,env:{...env,JARVIS_DB:restored},encoding:'utf8'});
+    expect(recover('restore',backup)).toContain('Restored offline copy');
+    expect(recover('verify')).toContain('Integrity OK');
+    const devices=JSON.parse(recover('devices'));
+    expect(devices).toHaveLength(2);
+    expect(devices.every((d:{revoked:string|null})=>!!d.revoked)).toBeTruthy();
     await client.getByLabel('Ask Jarvis').fill('Add fruit to groceries');
     await client.getByText('Send',{exact:true}).click();
     await expect(client.locator('#groceries')).toContainText('fruit');

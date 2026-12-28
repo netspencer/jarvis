@@ -6,6 +6,8 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static _Thread_local sqlite3 *db;
 static _Thread_local int failed;
@@ -54,6 +56,37 @@ int32_t jv_open(const char *p,size_t n) {
     if (rc!=SQLITE_OK) { jv_close(); return 0; }
     sqlite3_busy_timeout(db,3500);
     return sqlite3_exec(db,"PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON;",NULL,NULL,NULL)==SQLITE_OK;
+}
+int32_t jv_readonly(const char *p,size_t n) {
+    jv_close();
+    char *path=copystr(p,n);
+    if (!path || !n) { free(path); return 0; }
+    int rc=sqlite3_open_v2(path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOFOLLOW,NULL);
+    free(path);
+    if (rc!=SQLITE_OK) { jv_close(); return 0; }
+    return sqlite3_exec(db,"PRAGMA trusted_schema=OFF;",NULL,NULL,NULL)==SQLITE_OK;
+}
+int32_t jv_backup(const char *p,size_t n) {
+    char *path=copystr(p,n);
+    if (!path || !db || failed || !n) { free(path); return 0; }
+    int fd=open(path,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
+    if (fd<0) { free(path); return 0; }
+    close(fd);
+    sqlite3 *target=NULL;
+    int ok=0;
+    if (sqlite3_open_v2(path,&target,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOFOLLOW,NULL)==SQLITE_OK) {
+        sqlite3_backup *b=sqlite3_backup_init(target,"main",db,"main");
+        if (b) {
+            int rc=sqlite3_backup_step(b,-1);
+            ok=sqlite3_backup_finish(b)==SQLITE_OK && rc==SQLITE_DONE;
+            // A portable backup must open read-only without WAL sidecars.
+            if (ok) ok=sqlite3_exec(target,"PRAGMA journal_mode=DELETE",NULL,NULL,NULL)==SQLITE_OK;
+        }
+    }
+    if (target) sqlite3_close(target);
+    if (!ok) unlink(path);
+    free(path);
+    return ok;
 }
 int32_t jv_script(const char *s,size_t n) {
     char *sql=copystr(s,n);

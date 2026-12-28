@@ -178,10 +178,24 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
         if mode == "probe" { probe()?
             return }
         if mode != "serve" && mode != "display" {
+            let arg = std.sys.Env.arg(1) ?? ""
+            if mode=="backup" || mode=="verify" {
+                let ready=System.readonly(database())==1 && healthy()
+                defer System.close()
+                if mode=="verify" {
+                    std.sys.Stdio.write_out(if ready {"Integrity OK.\n"} else {"Database check failed.\n"})?
+                } else {
+                    std.sys.Stdio.write_out(if ready && backup_copy(arg) {"Backup ready.\n"} else {"Backup failed.\n"})?
+                }
+                return
+            }
+            if mode=="restore" {
+                std.sys.Stdio.write_out(if restore_copy(arg,database()) {"Restored offline copy. Pair devices again.\n"} else {"Restore unavailable. Use a new database path.\n"})?
+                return
+            }
             if System.open(database())!=1 || !setup() { std.sys.Stdio.write_out("Database unavailable.\n")?
                 return }
             defer System.close()
-            let arg = std.sys.Env.arg(1) ?? ""
             match mode {
                 "pair" | "display-code" => std.sys.Stdio.write_out("${issue(arg,mode=="display-code")}\n")?
                 "devices" => std.sys.Stdio.write_out(sql("SELECT json_group_array(json_object('id',id,'name',name,'role',role,'revoked',revoked_at)) FROM devices",[]))?
@@ -199,7 +213,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
                     }
                 }
                 "watch" => watch()?
-                _ => std.sys.Stdio.write_out("Expected serve, display, probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler or schedule.\n")?
+                _ => std.sys.Stdio.write_out("Expected serve, display, probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler, schedule, backup FILE, restore FILE or verify.\n")?
             }
             return
         }

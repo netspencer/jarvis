@@ -97,11 +97,13 @@ priv fn watch() needs {System,std.sys.Env,std.sys.Fs,std.sys.Stdio} fails {std.s
                 refresh_at=System.now()+300
             }
         } else { errors+=1 }
-        if errors>=5 || System.now()>=renew {
+        // Device downtime is not a reason to re-prompt for the Keychain.
+        if System.now()>=renew {
             let next=connect_bot()
-            if !next.did.is_empty() && next.did==bot.did { bot=next.clone() }
-            errors=0
-            renew=System.now()+86400*6
+            if !next.did.is_empty() && next.did==bot.did {
+                bot=next.clone()
+                renew=System.now()+86400*6
+            } else { renew=System.now()+3600 }
         }
         let delay:u64=if errors>0 {30} else if route.active {2} else if System.now()<fast_until {5} else {30}
         for _ in 0..delay {

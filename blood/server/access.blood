@@ -9,7 +9,7 @@ priv fn quote(s:str) -> str { std.json.encode(s) }
 priv fn env(k:str) -> str needs {std.sys.Env} { std.sys.Env.var(k) ?? "" }
 priv fn database() -> str needs {std.sys.Env} {
     let path = env("JARVIS_DB")
-    if path.is_empty() { "../.local/house.sqlite" } else { path }
+    if path.is_empty() { "../.local/native/house.sqlite" } else { path }
 }
 priv fn now() -> str needs {System} {
     sql("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[])
