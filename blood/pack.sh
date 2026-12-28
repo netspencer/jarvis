@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 root=$(pwd -P)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp -R workspace.blood package.lock server browser core examples pkg "$stage/"
+cp -R workspace.blood package.lock server browser core examples pkg apple "$stage/"
 # Link the three non-system libraries into the local build.
 mkdir "$stage/server/lib"
 for lib in lzma zstd crypto; do

@@ -1,0 +1,10 @@
+namespace objc
+
+// Minimal handle for Blood's @objc_block lowering. The full upstream package
+// also wires std.Unsafe class helpers, rejected for fetched deps in 0.0.25.
+@repr(transparent) pub linear struct OnceBlock<Sig> { priv raw:u64 }
+
+pub fn consume<Sig>(move b:OnceBlock<Sig>) -> u64 {
+    let OnceBlock {raw}=b
+    raw
+}

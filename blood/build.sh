@@ -26,3 +26,4 @@ cp display.html public/display.html
 ./pack.sh
 node --test agent.test.mjs
 ./mac-app.sh
+../apple/calendar.sh

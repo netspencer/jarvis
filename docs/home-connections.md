@@ -5,7 +5,7 @@ Open **Home connections** in the [paired controller](http://127.0.0.1:8797/#conn
 ## Agenda
 
 1. Check that the calendars you want are visible and up to date in Calendar on the home Mac. [Google's setup guide](https://support.google.com/calendar/answer/99358) covers accounts and additional shared calendars. Google stays in charge of sync.
-2. Build with `./apple/calendar.sh` on macOS 14 or later with Xcode installed. Open **Jarvis Calendar** in `blood/bin`. The script signs locally by default. A stable signing identity can be supplied in `JARVIS_SIGN_IDENTITY`. Rebuilding an ad hoc app may require granting access again.
+2. Open **Jarvis Calendar** in `blood/bin` after the normal build. To rebuild just the app, run `./apple/calendar.sh` with Xcode and Blood 0.0.25 installed. The new bundle identifier requires fresh calendar permission. The script signs locally by default. A stable signing identity can be supplied in `JARVIS_SIGN_IDENTITY`. Rebuilding an ad hoc app may require granting access again.
 3. Click **Choose calendars**. EventKit requires [Full Access](https://developer.apple.com/documentation/eventkit/ekeventstore/requestfullaccesstoevents(completion:)) to read events. The app lists calendar names on the Mac. Select just the calendars you intend to share. Jarvis never saves or edits an event.
 4. In the controller click **Connect calendars**, copy the five-minute code and paste it into the Mac app. Click **Share selection with paired browser**. Keep the app running.
 
@@ -28,18 +28,22 @@ Compare the reported bolt position with the Home app. Press the bell and check t
 
 ## Boundaries and failure modes
 
-Blood handles the local API, pairing, validation, freshness and web UI. The optional Swift hosts isolate Apple's permission prompts, pickers and framework calls. Each host writes to the Mac's loopback controller on port 8797. The Apple apps keep the publisher key only in memory and reject redirects. Use a code only with the matching app on your own Mac. A person with a valid code can publish false readings for that feed.
+The [Blood Apple package](../blood/apple) declares framework selectors with `@objc`, creates native completion handlers with `@objc_block` and registers delegate callbacks with `@c_fn`. AppKit hosts Calendar and UIKit hosts Home on Apple Silicon. The [Catalyst build](../apple/home.sh) stages the UIKit entry point separately so macOS tests never link UIKit. Xcode bundles and signs the app. The application code is Blood throughout, with no Swift, Objective-C or C wrapper source. The rest of Jarvis still uses its existing native libraries and browser host.
+
+The separate bundles keep Apple's permission prompts and app identities away from the headless service. Each app uses Blood HTTP to publish to the Mac's loopback controller on port 8797. Publisher keys live in memory and redirects are disabled. Use a code only with the matching app on your own Mac. A person with a valid code can publish false readings for that feed.
 
 **Stop sharing** in the app or **Disconnect** in the browser revokes the link. On force quit, restart or permission loss, disconnect any remaining link before pairing again. Links expire after 24 hours without a successful update. Signing out revokes both links. Household backups include link digests and timestamps. Restore invalidates them. Observation payloads live in a bounded in-process cache. They expire from view after 45 seconds for Home and ten minutes for Calendar, or earlier on eviction or server restart. The dashboard removes stale readings on its next poll. The shared display, snapshot and agent API have no private feed route.
 
 ## Verification without account access
 
-Build the controller with `./blood/build.sh`, run `./apple/calendar.sh` and check the Catalyst build without granting entitlements.
+Build the controller with `./blood/build.sh`. Check AppKit button dispatch with a synthetic selection and build Catalyst without granting entitlements.
 
 ```sh
+"blood/bin/Jarvis Calendar.app/Contents/MacOS/Calendar" smoke
 xcodebuild -project apple/JarvisHome.xcodeproj -scheme JarvisHome \
-  -destination 'platform=macOS,variant=Mac Catalyst' CODE_SIGNING_ALLOWED=NO \
-  -derivedDataPath .local/AppleBuild build
+  -destination 'platform=macOS,variant=Mac Catalyst,arch=arm64' CODE_SIGNING_ALLOWED=NO \
+  -derivedDataPath .local/BloodHome build
+test -x ".local/BloodHome/Build/Products/Debug-maccatalyst/Jarvis Home.app/Contents/MacOS/Jarvis Home"
 npm --prefix web run test:e2e
 ```
 

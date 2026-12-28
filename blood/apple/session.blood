@@ -1,0 +1,179 @@
+namespace apple
+
+priv struct Link {
+    ui:Panel, provider:Option<Obj>=.None, choices:Vec<Choice>=[], selected:Vec<str>=[],
+    page:u64=0, waiting:bool=false, token:str="", next:u64=0, cycle:u64=0
+}
+
+priv fn message(p:Panel,s:str) needs {Kit,Window} {
+    if p.home { Window.set_text(p.status,ns(s)) } else { Window.string(p.status,ns(s)) }
+}
+
+priv fn draw(link:Link) needs {Kit,Window} {
+    let p=link.ui
+    let active=!link.token.is_empty()
+    for note in p.help { Window.hide(note,active || !link.choices.is_empty()) }
+    Window.enable(p.request,!active)
+    Window.hide(p.code,active)
+    if p.paste is .Some(button) { Window.hide(button,active) }
+    Window.hide(p.pages,active || link.choices.len()<=7)
+    if link.choices.len()>7 {
+        caption(p.home,p.pages,"Next · ${link.page/7+1} of ${(link.choices.len()+6)/7}")
+    }
+    caption(p.home,p.link,if active {"Stop sharing"} else {"Share selection with paired browser"})
+    Window.enable(p.link,active || !link.selected.is_empty())
+    for i in 0..p.buttons.len() {
+        let ix=link.page+i
+        let o=p.buttons[i]
+        let visible=ix<link.choices.len() && !active
+        Window.hide(o,!visible)
+        if visible {
+            let choice=link.choices[ix]
+            let prefix=if link.selected.contains(choice.id) {"✓"} else {"○"}
+            caption(p.home,o,"$prefix  ${choice.label}")
+        }
+    }
+}
+
+priv fn discover(mut link:Link) needs {Kit,Home,Events,Window} {
+    let .Some(store)=link.provider else { return }
+    if link.ui.home {
+        if (Home.auth(store) & 4)==0 {
+            if (Home.auth(store) & 1)==0 { return }
+            message(link.ui,"Check Home access in Privacy & Security.")
+            link.waiting=false
+            return
+        }
+        if get(link.ui.delegate,c"jvReady")==0 { return }
+        link.choices=homes(store)
+    } else {
+        let status=Events.auth(Events.store(),0)
+        if status==0 { return }
+        if status!=3 {
+            message(link.ui,"Allow Full Access in Privacy & Security → Calendars.")
+            link.waiting=false
+            return
+        }
+        link.choices=calendars(store)
+    }
+    link.waiting=false
+    draw(link)
+    message(link.ui,if link.choices.is_empty() {"No sources available. Check your account on this Mac."}
+        else if link.ui.home {"Select one home, then paste the Apple Home code."}
+        else {"Select calendars, then paste the Agenda code."})
+}
+
+priv fn body(home:bool) -> str {
+    if home {r#"{"kind":"home"}"#} else {r#"{"kind":"calendar"}"#}
+}
+
+priv fn stop(mut link:Link) needs {Kit,Window,Home,http.Client,std.Unsafe} {
+    if link.token.is_empty() { return }
+    if link.ui.home && link.provider is .Some(manager) {
+        let _=inventory(manager,link.ui.delegate,link.selected[0],link.cycle,.Stop)
+    }
+    let _=post(8797,"stop",link.token,body(link.ui.home))
+    link.token=""
+    link.cycle=0
+    link.selected=[]
+    link.choices=[]
+    draw(link)
+    message(link.ui,"Stopped. If Jarvis was offline, disconnect in your browser.")
+}
+
+priv fn tick(mut link:Link) needs {Kit,Window,Events,Home,http.Client,std.Unsafe} {
+    if link.waiting { discover(mut link)
+        return }
+    let now=epoch(instant())
+    if link.token.is_empty() || now<link.next { return }
+    let .Some(store)=link.provider else { return }
+    let data=""
+    if link.ui.home {
+        if link.cycle==0 || now>link.cycle+25 {
+            link.cycle=now
+            let found=inventory(store,link.ui.delegate,link.selected[0],now,.Start)
+            if !found.is_empty() { link.next=now+4
+                return }
+        } else {
+            data=inventory(store,link.ui.delegate,link.selected[0],link.cycle,.Finish)
+            link.cycle=0
+        }
+        link.next=now+11
+    } else {
+        data=calendar_data(store,link.selected)
+        link.next=now+120
+    }
+    if data.is_empty() {
+        stop(mut link)
+        message(link.ui,"Selection unavailable. Check access and pair again.")
+        return
+    }
+    let reply=post(8797,"publish",link.token,data)
+    if reply=="denied" { stop(mut link)
+        message(link.ui,"Disconnected. Pair again in Home connections.")
+    } else if reply=="ok" {
+        message(link.ui,"Last sent at ${stamp()}. Keep this app open to sync.")
+    } else {
+        link.next=now+10
+        message(link.ui,"Couldn’t refresh. Retrying automatically.")
+    }
+}
+
+priv fn click(mut link:Link,tag:i64) needs {Kit,Window,Events,Home,http.Client,std.Unsafe} {
+    let home=link.ui.home
+    if !link.token.is_empty() {
+        if tag==3 { stop(mut link) }
+        return
+    }
+    if tag==1 {
+        link.selected=[]
+        link.choices=[]
+        link.page=0
+        link.waiting=true
+        message(link.ui,"Waiting for permission…")
+        if link.provider.is_none() {
+            if home {
+                let manager=Kit.make(Kit.cls(c"HMHomeManager"))
+                Kit.delegate(manager,.Some(link.ui.delegate))
+                link.provider=.Some(manager)
+            } else {
+                link.provider=.Some(Kit.make(Events.store()))
+            }
+        }
+        if !home && Events.auth(Events.store(),0)!=3 && link.provider is .Some(store) {
+            request_calendar(store)
+        }
+    } else if tag==2 {
+        link.page+=7
+        if link.page>=link.choices.len() { link.page=0 }
+    } else if tag==4 && !home {
+        let s=optional(Window.paste(Window.pasteboard(Kit.cls(c"NSPasteboard")),ns("public.utf8-plain-text")))
+        if valid_code(s.trim()) { Window.string(link.ui.code,ns(s.trim())) }
+        else { message(link.ui,"Copy the one-time code in Jarvis first.") }
+    } else if tag>=10 {
+        let ix=link.page+(tag-10).to_u64()
+        if ix>=link.choices.len() { return }
+        let id=link.choices[ix].id.clone()
+        if link.selected.contains(id) {
+            for i in 0..link.selected.len() {
+                if link.selected[i]==id { let _=link.selected.remove(i) ?? ""
+                    break }
+            }
+        } else {
+            if home { link.selected=[] }
+            link.selected.push(id.clone())
+        }
+        message(link.ui,"${link.selected.len()} selected. Paste the code from your paired browser.")
+    } else if tag==3 && !link.selected.is_empty() {
+        let code=if home {optional(Window.text(link.ui.code))} else {text(Window.value(link.ui.code))}
+        let key=post(8797,"claim",code.trim(),body(home))
+        if !valid_code(key) { message(link.ui,"Check Jarvis and the five-minute code.")
+            return }
+        if home { Window.set_text(link.ui.code,ns("")) } else { Window.string(link.ui.code,ns("")) }
+        link.token=key.clone()
+        link.next=0
+        message(link.ui,"Refreshing…")
+        tick(mut link)
+    }
+    draw(link)
+}

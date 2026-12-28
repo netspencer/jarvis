@@ -1,0 +1,16 @@
+namespace apple
+
+// Included only in the Mac Catalyst build. UIKit is unavailable to macOS tests.
+priv extern service UIKit {
+    fn run(argc:i32,argv:u64,principal:Option<Obj>,delegate:Obj) -> i32 = "UIApplicationMain"
+}
+
+@export("jarvis_apple")
+pub fn entry(argc:i32,argv:u64) -> i32 {
+    provide {Kit,Window,UIKit} {
+        let pool=Kit.pool()
+        defer Kit.drain(pool)
+        let _=delegate_class(true)
+        UIKit.run(argc,argv,.None,ns("JarvisBloodDelegate"))
+    }
+}

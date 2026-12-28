@@ -6,13 +6,11 @@ import { readFileSync } from 'node:fs';
 import { test, pairControllerPage } from './helpers/server';
 
 test('the native Mac publisher can claim, report and immediately stop sharing', async ({page,house})=>{
-  const binary=house.dir+'/fixture';
-  execFileSync('xcrun',['swiftc','-DJARVIS_TEST','-parse-as-library','Publisher.swift','tests/Fixture.swift','-o',binary],
-    {cwd:fileURLToPath(new URL('../../apple/',import.meta.url))});
+  const binary=fileURLToPath(new URL('../../blood/bin/Jarvis%20Calendar.app/Contents/MacOS/Calendar',import.meta.url));
   await pairControllerPage(page,house,'Test browser');
   await page.getByRole('button',{name:'Connect Apple Home'}).click();
   const code=await page.getByLabel('Apple Home code').inputValue();
-  const fixture=spawn(binary);
+  const fixture=spawn(binary,['fixture'],{cwd:house.dir,env:{PATH:process.env.PATH}});
   const done=once(fixture,'exit');
   try {
     fixture.stdin.write(code+'\n');

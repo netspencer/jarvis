@@ -1,0 +1,39 @@
+Package {
+    name: "apple"
+    deps: [Dep { name: "objc", source: .Path { path: "../pkg/objc" } },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    ffi: Ffi {
+        symbols: [
+            "EKEventStore", "UIApplicationMain", "UTF8String", "UUIDString", "_Block_copy",
+            "_Block_release", "accessories", "addObject:", "addSubview:",
+            "addTarget:action:forControlEvents:", "alloc", "authorizationStatus",
+            "authorizationStatusForEntityType:", "autorelease", "blockOperationWithBlock:",
+            "buttonWithTitle:target:action:", "buttonWithType:", "calendar", "calendarIdentifier",
+            "calendarItemExternalIdentifier", "calendarItemIdentifier", "calendarWithIdentifier:",
+            "calendarsForEntityType:", "center", "characteristicType", "characteristics",
+            "class_addMethod", "class_addProtocol", "containsObject:", "contentView", "count",
+            "currentCalendar", "date", "dateByAddingUnit:value:toDate:options:", "dlsym",
+            "enableNotification:completionHandler:", "endDate", "eventsMatchingPredicate:",
+            "generalPasteboard", "homes", "initWithContentRect:styleMask:backing:defer:", "isAllDay",
+            "isDate:inSameDayAsDate:", "isNotificationEnabled", "isReachable", "jarvis_apple", "jv_action",
+            "jv_homes", "jv_ring", "jv_start", "makeKeyAndOrderFront:", "makeKeyAndVisible", "name", "new",
+            "numberWithUnsignedLongLong:", "objc_allocateClassPair", "objc_autoreleasePoolPop",
+            "objc_autoreleasePoolPush", "objc_getAssociatedObject", "objc_getClass", "objc_getProtocol",
+            "objc_registerClassPair", "objc_setAssociatedObject", "objectAtIndex:", "occurrenceDate",
+            "performClick:", "predicateForEventsWithStartDate:endDate:calendars:", "properties",
+            "readValueWithCompletionHandler:", "release", "requestFullAccessToEventsWithCompletion:",
+            "retain", "room", "run", "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
+            "sel_registerName", "serviceType", "services", "setActivationPolicy:", "setBackgroundColor:",
+            "setBorderStyle:", "setDateStyle:", "setDelegate:", "setEnabled:", "setFrame:", "setHidden:",
+            "setMaximumNumberOfLines:", "setNumberOfLines:", "setPlaceholder:", "setPlaceholderString:",
+            "setRootViewController:", "setSecureTextEntry:", "setStringValue:", "setTag:", "setText:",
+            "setTimeStyle:", "setTitle:", "setTitle:forState:", "sharedApplication", "source", "start",
+            "startDate", "startOfDayForDate:", "status", "stringForType:", "stringFromDate:",
+            "stringFromDate:toDate:", "stringValue", "stringWithUTF8String:", "systemBackgroundColor",
+            "tag", "terminate:", "text", "timeIntervalSince1970", "timeZone", "title", "uniqueIdentifier",
+            "unsignedLongLongValue", "value", "view", "wrappingLabelWithString:",
+        ]
+        macos: Link { frameworks: ["Foundation","AppKit","EventKit"] }
+    }
+    caps: [.Stdio, .Env, .Clock, .Fs, .Net, .Random, .Scheduler, .Process]
+}

@@ -1,0 +1,158 @@
+namespace apple
+
+priv extern service Home {
+    // Resolve public HomeKit NSString constants only in the Catalyst process.
+    fn symbol(handle:i64,name:std.ffi.CStr) -> Option<std.ffi.Ptr<Obj>> = "dlsym"
+    @objc("authorizationStatus") fn auth(o:Obj) -> u64
+    @objc("homes") fn homes(o:Obj) -> Obj
+    @objc("uniqueIdentifier") fn id(o:Obj) -> Obj
+    @objc("UUIDString") fn uuid(o:Obj) -> Obj
+    @objc("name") fn name(o:Obj) -> Obj
+    @objc("room") fn room(o:Obj) -> Option<Obj>
+    @objc("accessories") fn accessories(o:Obj) -> Obj
+    @objc("isReachable") fn reachable(o:Obj) -> bool
+    @objc("services") fn services(o:Obj) -> Obj
+    @objc("serviceType") fn service_type(o:Obj) -> Obj
+    @objc("characteristics") fn characteristics(o:Obj) -> Obj
+    @objc("characteristicType") fn kind(o:Obj) -> Obj
+    @objc("properties") fn properties(o:Obj) -> Obj
+    @objc("containsObject:") fn contains(o:Obj,v:Obj) -> bool
+    @objc("value") fn reading(o:Obj) -> Option<Obj>
+    @objc("isNotificationEnabled") fn enabled(o:Obj) -> bool
+    @objc("retain") fn retain(o:Obj) -> Obj
+    @objc("release") fn release(o:Obj)
+    @objc_block("once") fn result(f: |Option<Obj>| -> ()) -> objc.OnceBlock<fn(Option<Obj>) -> ()>
+    @objc("readValueWithCompletionHandler:") fn read(o:Obj,b:objc.OnceBlock<fn(Option<Obj>) -> ()>)
+    @objc("enableNotification:completionHandler:") fn subscribe(o:Obj,on:bool,b:objc.OnceBlock<fn(Option<Obj>) -> ()>)
+}
+
+priv fn constant(name:std.ffi.CStr) -> Obj needs {Home,std.Unsafe} {
+    // RTLD_DEFAULT, dereference the address of an exported NSString * const.
+    let p=Home.symbol(-2,name) ?? std.ffi.Ptr.null<Obj>()
+    assert !p.is_null()
+    p.read()
+}
+
+priv fn home_id(o:Obj) -> str needs {Kit,Home} { text(Home.uuid(Home.id(o))) }
+priv fn homes(manager:Obj) -> Vec<Choice> needs {Kit,Home} {
+    let choices:Vec<Choice>=[]
+    let list=Home.homes(manager)
+    for i in 0..Kit.count(list) {
+        let h=Kit.at(list,i)
+        choices.push(Choice {id:home_id(h),label:text(Home.name(h))})
+    }
+    choices
+}
+
+priv fn lock_state(value:u64) -> str {
+    match value {
+        0 => "unlocked"
+        1 => "locked"
+        2 => "jammed"
+        _ => "unknown"
+    }
+}
+
+// Publish only readings completed in the current refresh. A late callback
+// cannot turn a failed or unreachable reading into an old "locked" result.
+priv fn read_bolt(c:Obj,cycle:u64) needs {Kit,Home} {
+    put(c,c"jvCycle",cycle)
+    let address=Home.retain(c).raw
+    let b=Home.result() { error =>
+        let item=Obj {raw:address}
+        if error.is_none() && get(item,c"jvCycle")==cycle {
+            if Home.reading(item) is .Some(value) {
+                let code=Kit.value(value)
+                put(item,c"jvBolt",cycle*8+if code<=2 {code} else {3})
+            }
+        }
+        Home.release(item)
+    }
+    Home.read(c,b)
+    Kit.release_block(objc.consume(move b))
+}
+
+priv fn listen(c:Obj,enabled:bool) needs {Kit,Home} {
+    let b=Home.result() { _error => () }
+    Home.subscribe(c,enabled,b)
+    Kit.release_block(objc.consume(move b))
+}
+
+@c_fn("jv_homes")
+pub fn updated(delegate:Obj,_sel:Obj,_manager:Obj) {
+    provide {Kit} { put(delegate,c"jvReady",1) }
+}
+
+@c_fn("jv_ring")
+pub fn notified(_delegate:Obj,_sel:Obj,_device:Obj,service:Obj,c:Obj) {
+    provide {Kit,Home,std.Unsafe} {
+        if text(Home.service_type(service))==text(constant(c"HMServiceTypeDoorbell")) &&
+           text(Home.kind(c))==text(constant(c"HMCharacteristicTypeInputEvent")) {
+            put(c,c"jvRing",epoch(instant()))
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Reading { name:str,room:str,service:str,state:str="unknown",ring:u64=0 }
+@derive(std.Json)
+priv struct Inventory { kind:str="home",observed:u64,items:Vec<Reading>=[] }
+
+@derive(Copy,Eq)
+priv enum Phase { Start, Finish, Stop }
+
+priv fn inventory(manager:Obj,delegate:Obj,id:str,cycle:u64,phase:Phase) -> str needs {Kit,Home,std.Unsafe} {
+    if (Home.auth(manager) & 4)==0 { return "" }
+    let list=Home.homes(manager)
+    for i in 0..Kit.count(list) {
+        let home=Kit.at(list,i)
+        if home_id(home)!=id { continue }
+        let devices=Home.accessories(home)
+        let result=Inventory {observed:cycle}
+        for j in 0..Kit.count(devices) {
+            let device=Kit.at(devices,j)
+            let services=Home.services(device)
+            for k in 0..Kit.count(services) {
+                let service=Kit.at(services,k)
+                let kind=text(Home.service_type(service))
+                let lock=kind==text(constant(c"HMServiceTypeLockMechanism"))
+                if !lock && kind!=text(constant(c"HMServiceTypeDoorbell")) { continue }
+                let room=if Home.room(device) is .Some(r) {text(Home.name(r))} else {"Unassigned"}
+                let item=Reading {name:text(Home.name(device)),room:room.clone(),service:if lock {"lock"} else {"doorbell"}}
+                let data=Home.characteristics(service)
+                for n in 0..Kit.count(data) {
+                    let c=Kit.at(data,n)
+                    let ty=text(Home.kind(c))
+                    if lock && ty==text(constant(c"HMCharacteristicTypeCurrentLockMechanismState")) && Home.reachable(device) {
+                        if phase==.Start { read_bolt(c,cycle) }
+                        let code=get(c,c"jvBolt")
+                        if phase==.Finish && code/8==cycle { item.state=lock_state(code%8) }
+                    }
+                    if !lock && ty==text(constant(c"HMCharacteristicTypeInputEvent")) &&
+                        Home.contains(Home.properties(c),constant(c"HMCharacteristicPropertySupportsEventNotification")) {
+                        if phase==.Stop {
+                            Kit.delegate(device,.None)
+                            listen(c,false)
+                            put(c,c"jvRing",0)
+                        } else if Home.reachable(device) {
+                            if phase==.Start {
+                                Kit.delegate(device,.Some(delegate))
+                                if !Home.enabled(c) { listen(c,true) }
+                            }
+                            if Home.enabled(c) { item.state="reachable" }
+                            item.ring=get(c,c"jvRing")
+                        }
+                    }
+                }
+                result.items.push(move item)
+            }
+        }
+        return std.json.encode(result)
+    }
+    ""
+}
+
+test "bolt position never implies door position" {
+    assert lock_state(0)=="unlocked" && lock_state(1)=="locked"
+    assert lock_state(2)=="jammed" && lock_state(3)=="unknown"
+}

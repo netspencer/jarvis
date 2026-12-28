@@ -1,15 +1,16 @@
 #!/bin/sh
 # Optional EventKit permission host. No calendar access during build or launch.
 set -eu
-cd "$(dirname "$0")"
-app="../blood/bin/Jarvis Calendar.app"
+cd "$(dirname "$0")/../blood"
+export PATH="$PWD/../.local/toolchain/bin:$PATH"
+export BLOOD_CC=/usr/bin/clang
+app="$PWD/bin/Jarvis Calendar.app"
 mkdir -p "$app/Contents/MacOS"
-xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library \
-  -O Publisher.swift Companion.swift Calendar.swift -o "$app/Contents/MacOS/Calendar.next"
+blood --frozen build apple.main -o "$app/Contents/MacOS/Calendar.next"
 mv "$app/Contents/MacOS/Calendar.next" "$app/Contents/MacOS/Calendar"
 file="$app/Contents/Info.plist"
 plutil -create xml1 "$file"
-plutil -insert CFBundleIdentifier -string local.jarvis.blood.calendar "$file"
+plutil -insert CFBundleIdentifier -string local.jarvis.blood.eventkit "$file"
 plutil -insert CFBundleName -string 'Jarvis Calendar' "$file"
 plutil -insert CFBundleExecutable -string Calendar "$file"
 plutil -insert CFBundlePackageType -string APPL "$file"

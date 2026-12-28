@@ -8,6 +8,6 @@ Run `./blood/build.sh` and `./blood/preview.sh start` on a configured Apple Sili
 
 See the [device packages](blood/pkg), [home Mac and Rex setup](docs/home-mac.md) and [HTTP, MCP, Muse and Grok Bot integration](docs/house-protocol.md).
 
-[Private home connections](docs/home-connections.md) adds an agenda and read-only Apple Home observations to a paired browser. Optional Swift companions handle EventKit and HomeKit permissions on the Mac. The Blood controller works without either app.
+[Private home connections](docs/home-connections.md) add an agenda and read-only Apple Home observations to a paired browser. The optional [Apple apps](blood/apple) call EventKit and HomeKit directly from Blood. The Blood controller works without either app.
 
 See [setup, stack research and limitations](docs/blood-port.md) for the toolchain, pairing, provider configuration, backup and tests. The [archived stack](https://github.com/netspencer/jarvis/tree/baseline/pre-blood) remains available independently.

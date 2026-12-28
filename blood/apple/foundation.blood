@@ -1,0 +1,84 @@
+namespace apple
+
+// Borrowed Objective-C references are valid for a callback's autorelease pool.
+// Keep window controls in the view hierarchy. Use +new only for app-lifetime roots.
+@repr(transparent) @derive(Copy)
+priv struct Obj { priv raw:u64 }
+
+priv extern service Kit {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(p:u64) = "objc_autoreleasePoolPop"
+    fn cls(name:std.ffi.CStr) -> Obj = "objc_getClass"
+    fn selector(name:std.ffi.CStr) -> Obj = "sel_registerName"
+    fn attach(o:Obj,key:Obj,value:Obj,policy:u64) = "objc_setAssociatedObject"
+    fn attached(o:Obj,key:Obj) -> Option<Obj> = "objc_getAssociatedObject"
+    fn release_block(b:u64) = "_Block_release"
+    @objc_block("once") fn callback(f: () -> ()) -> objc.OnceBlock<fn() -> ()>
+    @objc("blockOperationWithBlock:") fn operation(c:Obj,b:objc.OnceBlock<fn() -> ()>) -> Obj
+    @objc("start") fn start(op:Obj)
+    @objc("new") fn make(c:Obj) -> Obj
+    @objc("alloc") fn alloc(c:Obj) -> Obj
+    @objc("autorelease") fn temporary(o:Obj) -> Obj
+    @objc("stringWithUTF8String:") fn string(c:Obj,s:std.ffi.CStr) -> Obj
+    @objc("UTF8String") fn utf8(o:Obj) -> std.ffi.CStr
+    @objc("numberWithUnsignedLongLong:") fn number(c:Obj,n:u64) -> Obj
+    @objc("unsignedLongLongValue") fn value(o:Obj) -> u64
+    @objc("date") fn date(c:Obj) -> Obj
+    @objc("timeIntervalSince1970") fn unix(o:Obj) -> f64
+    @objc("count") fn count(a:Obj) -> u64
+    @objc("objectAtIndex:") fn at(a:Obj,i:u64) -> Obj
+    @objc("addObject:") fn append(a:Obj,o:Obj)
+    @objc("setDelegate:") fn delegate(o:Obj,d:Option<Obj>)
+    @objc("stringFromDate:") fn date_string(format:Obj,date:Obj) -> Obj
+    @objc("setTimeStyle:") fn time_style(format:Obj,style:u64)
+    @objc("setDateStyle:") fn date_style(format:Obj,style:u64)
+}
+
+priv fn ns(s:str) -> Obj needs {Kit} {
+    provide {std.mem.Arena} {
+        Kit.string(Kit.cls(c"NSString"),std.ffi.CStr.from_str(s) ?? c"")
+    }
+}
+
+priv fn text(o:Obj) -> str needs {Kit} { Kit.utf8(o).to_str() ?? "" }
+priv fn optional(o:Option<Obj>) -> str needs {Kit} {
+    if o is .Some(value) { return text(value) }
+    ""
+}
+priv fn instant() -> Obj needs {Kit} { Kit.date(Kit.cls(c"NSDate")) }
+priv fn epoch(o:Obj) -> u64 needs {Kit} { Kit.unix(o).to_u64() }
+priv fn temporary(name:std.ffi.CStr) -> Obj needs {Kit} {
+    Kit.temporary(Kit.make(Kit.cls(name)))
+}
+priv fn stamp() -> str needs {Kit} {
+    let f=temporary(c"NSDateFormatter")
+    Kit.time_style(f,2)
+    text(Kit.date_string(f,instant()))
+}
+priv fn put(o:Obj,key:std.ffi.CStr,n:u64) needs {Kit} {
+    Kit.attach(o,Kit.selector(key),Kit.number(Kit.cls(c"NSNumber"),n),1)
+}
+priv fn get(o:Obj,key:std.ffi.CStr) -> u64 needs {Kit} {
+    if Kit.attached(o,Kit.selector(key)) is .Some(n) { return Kit.value(n) }
+    0
+}
+
+priv struct Choice { id:str, label:str }
+
+test "direct Foundation strings, dates and callback state" {
+    provide {Kit} {
+        let pool=Kit.pool()
+        defer Kit.drain(pool)
+        let o=temporary(c"NSObject")
+        put(o,c"jvState",123)
+        assert get(o,c"jvState")==123
+        let addr=o.raw
+        let block=Kit.callback() { put(Obj {raw:addr},c"jvState",456) }
+        let op=Kit.operation(Kit.cls(c"NSBlockOperation"),block)
+        Kit.release_block(objc.consume(move block))
+        Kit.start(op)
+        assert get(o,c"jvState")==456
+        assert text(ns("North · 🌊"))=="North · 🌊"
+        assert !stamp().is_empty()
+    }
+}
