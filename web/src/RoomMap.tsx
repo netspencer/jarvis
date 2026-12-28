@@ -151,7 +151,7 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
     <>
       <div className="room-heading">
         <div><span className="cleaning-caption">ECOVACS · T90S OMNI</span>
-          <h2 role="status" className={active ? 'vacuum-active' : ''}>{stateLabel}{location && active ? ' · ' + location : ''}</h2>
+          <h2 aria-live="polite" className={active ? 'vacuum-active' : ''}>{stateLabel}{location && active ? ' · ' + location : ''}</h2>
         </div>
         <span className="room-state">{robot?.battery != null && robot.battery + '% battery'}</span>
       </div>
