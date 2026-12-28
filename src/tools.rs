@@ -412,7 +412,11 @@ pub async fn execute_tool_call(
                 .vacuum
                 .as_ref()
                 .ok_or_else(|| ToolExecError::UnknownTool(provider_tool_name.into()))?;
-            let status = vacuum.status().await;
+            let mut status = vacuum.status().await;
+            // Only the paired map needs the household's coordinates.
+            if let Some(reading) = &mut status {
+                reading.tracking = None;
+            }
             let summary = match &status {
                 None => "Vacuum status unavailable.".into(),
                 Some(s) => {

@@ -51,6 +51,10 @@ function Zone({ room, selected, targeted, choose }: {
 }
 
 export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback }: Props) {
+  const [frame, setFrame] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [location, setLocation] = useState<string>();
+  const plan = useRef<SVGSVGElement>(null);
   const [layout, setLayout] = useState<RoomLayout | null>(null);
   const [selected, setSelected] = useState<number>();
   const [sending, setSending] = useState(false);
@@ -82,7 +86,35 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
     return () => window.clearTimeout(timer);
   }, [waiting]);
 
+  const track = robot?.tracking?.revision === layout?.revision ? robot?.tracking : undefined;
+  const points = track?.points ?? [];
+  const count = points.length;
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => setFrame(n => Math.min((n ?? 0) + 1, count - 1)), 90);
+    return () => window.clearInterval(timer);
+  }, [playing, count]);
+  useEffect(() => {
+    if (frame != null && frame >= count - 1) {
+      setPlaying(false);
+      setFrame(null);
+    }
+  }, [frame, count]);
+  useLayoutEffect(() => {
+    const pos = track?.robot;
+    const shape = pos && layout?.rooms.find(room => {
+      const path = plan.current?.querySelector<SVGPathElement>('[data-testid="room-path-' + room.id + '"]');
+      return path?.isPointInFill(new DOMPoint(...pos));
+    });
+    setLocation(shape?.name);
+  }, [layout, track]);
   if (!layout) return <>{fallback}</>;
+  const visible = points.slice(0, (frame ?? count - 1) + 1);
+  const route = visible.map(([x,y,connected],i) => (i && connected ? 'L' : 'M') + x + ' ' + y).join(' ');
+  const position = frame == null ? track?.robot : visible.at(-1);
+  const dock = track?.dock;
+  const [left,top,width,height] = layout.viewBox.split(/\s+/).map(Number);
+  const bounds = [left-8,top-8,width+16,height+16].join(' ');
   const request = layout.last_request;
   const target = layout.rooms.find(room => room.id === request?.room_id);
   const reading = robot?.observed_at;
@@ -119,7 +151,7 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
     <>
       <div className="room-heading">
         <div><span className="cleaning-caption">ECOVACS · T90S OMNI</span>
-          <h2 role="status" className={active ? 'vacuum-active' : ''}>{stateLabel}</h2>
+          <h2 role="status" className={active ? 'vacuum-active' : ''}>{stateLabel}{location && active ? ' · ' + location : ''}</h2>
         </div>
         <span className="room-state">{robot?.battery != null && robot.battery + '% battery'}</span>
       </div>
@@ -129,9 +161,39 @@ export function RoomMap({ robot, runCommand, onRefresh, onUnauthorized, fallback
         <div className="muted">{reading ? 'Robot update · ' + new Date(reading * 1000).toLocaleTimeString() : 'Waiting for a fresh reading'}</div>
       </div>
       <div className="room-grid">
-        <svg className="floor-plan" viewBox={layout.viewBox} aria-label="Select a room on the floor plan">
+        <div className="route-view">
+        <svg className="floor-plan" ref={plan} viewBox={bounds} aria-label="Select a room on the floor plan">
           {layout.rooms.map(room => <Zone key={room.id} room={room} targeted={highlight && room.id === target?.id} selected={selected === room.id} choose={() => choose(room.id)} />)}
+          <g pointerEvents="none" className="trail">
+            {route && <path className="trail-line" d={route} data-testid="vacuum-trail" />}
+            {dock && <g transform={'translate(' + dock[0] + ' ' + dock[1] + ')'}>
+              <title>Charging dock</title>
+              <rect x="-5" y="-5" width="10" height="10" rx="2" fill="#193450" />
+              <path className="charge-bolt" d="M1 -3.6L-2 0.4H0L-1 3.6L2 -0.5H0Z" />
+            </g>}
+            {position && <g transform={'translate(' + position[0] + ' ' + position[1] + ')'} data-testid="vacuum-position">
+              <title>{frame == null ? 'Last robot position' : 'Route replay'}</title>
+              <circle className="locator-halo" r="7" />
+              <circle className="locator-body" r="4.3" />
+              <circle className="locator-sensor" r="1.5" cy="-0.9" />
+            </g>}
+          </g>
         </svg>
+        <div className="route-legend">
+          {position && <span>{frame == null ? '● Robot' : '● Replay'}</span>}
+          {dock && <span>ϟ Dock</span>}
+          {count > 0 && <span>{visible.length} route points</span>}
+        </div>
+        {count > 1 && <div className="route-tools">
+          <button type="button" className="btn btn-secondary" onClick={() => {
+            if (frame == null) setFrame(0);
+            setPlaying(p => !p);
+          }}>{playing ? 'Pause replay' : frame == null ? 'Replay' : 'Play'}</button>
+          <input type="range" min="0" max={count-1} value={frame ?? count-1} aria-label="Route point"
+            onChange={e => {setPlaying(false); setFrame(e.target.valueAsNumber);}} />
+          {frame != null && <button className="btn btn-secondary" type="button" onClick={() => {setPlaying(false);setFrame(null);}}>Latest</button>}
+        </div>}
+        </div>
         <div className="room-choices">
           {layout.rooms.map(room => (
             <button key={room.id} type="button" disabled={sending || active} data-target={highlight && room.id === target?.id} aria-pressed={selected === room.id}

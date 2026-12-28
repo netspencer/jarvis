@@ -15,6 +15,7 @@ import tempfile
 import time
 import re
 import secrets
+import struct
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -31,7 +32,10 @@ from deebot_client.commands.json.work_state import GetWorkState
 from deebot_client.commands.json.map import GetCachedMapInfo, GetMapInfoV2, GetMapSetV2
 from deebot_client.events import AvailabilityEvent, BatteryEvent, StateEvent, RoomsEvent
 from deebot_client.events.map import CachedMapInfoEvent, MapInfoEvent
-from deebot_client.rs.map import MapData
+from deebot_client.rs.map import MapData, PositionType, RotationAngle
+from deebot_client.events.map import PositionsEvent, MapTraceEvent
+from deebot_client.commands.json.pos import GetPos
+from deebot_client.commands.json.map import GetMapTrace
 from deebot_client.rs.util import decompress_base64_data
 from deebot_client.commands.json.clean import CleanAreaV2
 from deebot_client.models import CleanMode
@@ -140,6 +144,8 @@ async def read_status(auth, devices, *, quiet=False):
 def publish(path, status):
     # Restrict output to observations. Never serialize an account or device object.
     snapshot = {key: status[key] for key in ("battery", "state", "station")}
+    if "tracking" in status:
+        snapshot["tracking"] = status["tracking"]
     snapshot["observed_at"] = int(time.time())
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
         temp = Path(file.name)
@@ -150,8 +156,51 @@ def publish(path, status):
         temp.unlink(missing_ok=True)
 
 
-async def watch_status(auth, devices, path):
-    print("Reading vacuum status every 30 seconds. Press Ctrl-C to stop.", flush=True)
+class Tracking:
+    def __init__(self, angle, revision):
+        self.angle = angle
+        self.revision = revision
+        self.points = []
+        self.positions = {}
+        self.active = False
+
+    def xy(self, x, y, units):
+        if self.angle == RotationAngle.DEG_90:
+            x, y = y, -x
+        elif self.angle == RotationAngle.DEG_180:
+            x, y = -x, -y
+        elif self.angle == RotationAngle.DEG_270:
+            x, y = -y, x
+        return [x / units, -y / units]
+
+    def notify(self, event):
+        if isinstance(event, PositionsEvent):
+            for pos in event.positions:
+                key = "robot" if pos.type == PositionType.DEEBOT else "dock"
+                self.positions[key] = self.xy(pos.x, pos.y, 50)
+        elif isinstance(event, MapTraceEvent):
+            if event.start == 0:
+                self.points.clear()
+            if event.start != len(self.points) or event.total > 20000:
+                return
+            data = decompress_base64_data(event.data)
+            for x, y, flags in struct.iter_unpack("<hhB", data):
+                self.points.append([*self.xy(x, y, 5), not bool(flags & 128)])
+
+    async def update(self, auth, device, state):
+        self.positions = {}
+        active = state in ("cleaning", "paused", "returning")
+        if active and not self.active:
+            self.points.clear()
+        self.active = active
+        await GetPos().execute(auth, device, self)
+        if active or not self.points:
+            await GetMapTrace(len(self.points)).execute(auth, device, self)
+        return {"revision": self.revision, **self.positions, "points": self.points}
+
+
+async def watch_status(auth, devices, path, tracking=None):
+    print("Reading vacuum status. Press Ctrl-C to stop.", flush=True)
     while True:
         try:
             async with asyncio.timeout(25):
@@ -161,8 +210,14 @@ async def watch_status(auth, devices, path):
         else:
             if status is None:
                 raise SystemExit("Cannot select one T90S OMNI.")
+            if tracking:
+                try:
+                    async with asyncio.timeout(15):
+                        status["tracking"] = await tracking.update(auth, devices[0], status["state"])
+                except Exception as exc:
+                    print("Position update failed", type(exc).__name__, flush=True)
             publish(path, status)
-        await asyncio.sleep(30)
+        await asyncio.sleep(6 if tracking and tracking.active else 30)
 
 
 class FloorPlan:
@@ -230,7 +285,7 @@ async def read_map(auth, device, target):
     Path(file.name).replace(target)
     print("Room count", len(plan.rooms), "Unnamed IDs", [r.id for r in plan.rooms if not (r.name or "").strip()], flush=True)
     try:
-        return room_layout(plan, svg)
+        return room_layout(plan, svg), plan.maps[0].angle
     except (KeyError, ValueError, TypeError):
         print("Could not match area IDs. Room controls disabled.", flush=True)
         layers = json.loads(decompress_base64_data(plan.info))
@@ -290,7 +345,7 @@ class RoomControl:
             writer.close()
 
 
-async def serve_rooms(auth, device, layout, path):
+async def serve_rooms(auth, device, layout, path, angle):
     folder = path.parent
     if folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
         raise SystemExit("Room control needs a private Jarvis configuration directory.")
@@ -300,7 +355,7 @@ async def serve_rooms(auth, device, layout, path):
     socket_path.chmod(0o600)
     print("Room bridge ready.", flush=True)
     async with server:
-        await watch_status(auth, [device], path)
+        await watch_status(auth, [device], path, Tracking(angle, layout["revision"]))
 
 
 async def compare_profiles(client):
@@ -367,7 +422,7 @@ async def discover(status=False, watch=None, mac=False, floor_plan=False, rooms=
                 except Exception as exc:
                     print(explain_error("map read", exc), flush=True)
         if watch and rooms and layout:
-            await serve_rooms(auth, matches[0], layout, watch)
+            await serve_rooms(auth, matches[0], layout[0], watch, layout[1])
         elif watch:
             await watch_status(auth, [device for device, _ in rows], watch)
         elif status:

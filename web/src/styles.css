@@ -1335,3 +1335,16 @@ code {
 .floor-plan .is-target circle { fill:#04604b; }
 .floor-plan .is-target text { fill:white; }
 .room-choices button[data-target=true] { background:#dcfce7; color:#065f46; border-color:#059669; opacity:1; }
+
+.route-view { flex:1.45 1 275px; min-width:0; }
+.route-view .floor-plan { width:100%; height:clamp(340px,54vh,550px); padding:6px; }
+.floor-plan .trail { pointer-events:none; }
+.floor-plan .trail path.trail-line { fill:none; stroke:#1554bf; stroke-width:2.7; stroke-linejoin:round; stroke-linecap:round; }
+.floor-plan .trail path.charge-bolt { fill:#fff; stroke:none; }
+.floor-plan .trail .locator-halo { fill:#fa642a44; }
+.floor-plan .trail .locator-body { fill:#ff632a; stroke:#fff; stroke-width:1.3; }
+.floor-plan .trail .locator-sensor { fill:#6d2604; }
+.route-tools, .route-legend { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px; }
+.route-tools input { flex:1; min-width:56px; accent-color:#1554bf; }
+.route-legend { justify-content:center; color:var(--text-muted); font-size:.83rem; }
+.route-legend span:first-child { color:#ac410d; }

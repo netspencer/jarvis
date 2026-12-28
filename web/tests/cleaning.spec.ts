@@ -36,6 +36,36 @@ test('a paired phone shows observed vacuum state and sends only the chosen actio
   }
 });
 
+test('reported location and interrupted trace stay distinct from the requested room', async ({ page }) => {
+  const server = await DisposableJarvisServer.start();
+  try {
+    await pairControllerPage(page, server, 'Tracking phone');
+    await page.route('**/api/auth/status', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ json: { ...await response.json(), vacuum_enabled: true, vacuum_control: false } });
+    });
+    await page.route('**/api/vacuum', route => route.fulfill({ json: {
+      state: 'cleaning', battery: 91, observed_at: 10000, tracking: {
+        revision: 'abc', robot: [75,50], dock: [5,5],
+        points: [[5,5,false],[8,6,true],[72,50,false],[75,50,true]]
+      }
+    } }));
+    await page.route('**/api/vacuum/rooms', route => route.fulfill({ json: {
+      revision: 'abc', viewBox: '0 0 100 100',
+      last_request: {room_id: 3, requested_at: new Date(9900000).toISOString()},
+      rooms: [{id: 3, name: 'Office', path: 'M0 0H50V100H0Z'}, {id: 4,name: 'Hall',path: 'M50 0H100V100H50Z'}]
+    } }));
+    await page.reload();
+    await expect(page.getByRole('heading', {name:'Cleaning · Hall'})).toBeVisible();
+    await expect(page.getByTestId('vacuum-trail')).toHaveAttribute('d', 'M5 5 L8 6 M72 50 L75 50');
+    await expect(page.getByTestId('vacuum-position')).toHaveAttribute('transform','translate(75 50)');
+    await page.getByRole('button', {name:'Replay'}).click();
+    await expect(page.getByRole('button', {name:'Replay', exact:true})).toBeVisible();
+  } finally {
+    await server.stop();
+  }
+});
+
 test('room selection previews the right name and sends one explicit clean', async ({ page }) => {
   const server = await DisposableJarvisServer.start();
   try {

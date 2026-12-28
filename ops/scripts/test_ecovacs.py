@@ -56,6 +56,17 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
             await script["compare_profiles"](client)
         self.assertEqual(output.getvalue(), "Related UI classes twunby\n")
 
+    def test_position_and_trace_use_same_units_and_rotation(self):
+        tracking = script["Tracking"](script["RotationAngle"].DEG_90, "revision")
+        tracking.notify(script["PositionsEvent"]([SimpleNamespace(
+            type=script["PositionType"].DEEBOT, x=500, y=-1000
+        )]))
+        data = script["struct"].pack("<hhBhhB", 50, -100, 128, 55, -95, 0)
+        with patch.dict(tracking.notify.__globals__, decompress_base64_data=lambda _: data):
+            tracking.notify(script["MapTraceEvent"](start=0, total=2, data="test"))
+        self.assertEqual(tracking.positions["robot"], [-20, 10])
+        self.assertEqual(tracking.points, [[-20, 10, False], [-19, 11, True]])
+
     def test_map_uses_area_keys_not_room_order(self):
         plan = SimpleNamespace(info="test", maps=[SimpleNamespace(id="floor")],
                                rooms=[SimpleNamespace(id=4, name="Kitchen"), SimpleNamespace(id=7, name="")])

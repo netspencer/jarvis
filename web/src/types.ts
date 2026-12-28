@@ -80,7 +80,15 @@ export interface RoomLayout {
   rooms: { id: number; name: string; path: string }[];
 }
 
+export interface Tracking {
+  revision: string;
+  robot?: [number, number] | null;
+  dock?: [number, number] | null;
+  points: [number, number, boolean][];
+}
+
 export interface VacuumStatus {
+  tracking?: Tracking;
   station?: 'idle' | 'washing_mop' | 'drying_mop' | 'emptying_dustbin' | 'unknown';
   observed_at?: number;
   state: 'cleaning' | 'docked' | 'idle' | 'paused' | 'returning' | 'error' | 'unavailable' | 'unknown';

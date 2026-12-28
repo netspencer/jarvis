@@ -735,7 +735,7 @@ async fn control_vacuum_map(
 async fn control_vacuum(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<crate::vacuum::Status>, ApiError> {
+) -> Result<Response, ApiError> {
     check_origin(&headers, &state.control_origins, false)?;
     authenticate_controller(&state, &headers).await?;
     let vacuum = state
@@ -746,7 +746,7 @@ async fn control_vacuum(
     vacuum
         .status()
         .await
-        .map(Json)
+        .map(|s| ([(header::CACHE_CONTROL, "private, no-store")], Json(s)).into_response())
         .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "Could not read vacuum status."))
 }
 

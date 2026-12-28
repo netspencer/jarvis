@@ -37,6 +37,16 @@ pub struct Status {
     pub station: Option<Station>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<Tracking>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Tracking {
+    pub revision: String,
+    pub robot: Option<[f64; 2]>,
+    pub dock: Option<[f64; 2]>,
+    pub points: Vec<(f64, f64, bool)>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -289,6 +299,7 @@ impl Vacuum for HomeAssistant {
             state: data.state,
             station: None,
             observed_at: None,
+            tracking: None,
             battery,
         })
     }
