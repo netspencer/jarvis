@@ -19,8 +19,13 @@ pub struct Frame {
     pub bounds: str = ""
     pub mode: str = ""
     pub playing: bool = false
+    pub audio_url: str = ""
+    pub capture_ms: u64 = 0
     pub effect: str = ""
-    pub socket: str = ""
+    pub paint: bool = false
+    pub poll_ms: u64 = 0
+    pub retry_ms: u64 = 0
+    pub timeout_ms: u64 = 0
     pub deadline: u64 = 0
     pub idle: u64 = 0
     pub expires: str = ""
@@ -33,6 +38,7 @@ pub struct App {
     pub paired: bool = false
     pub vacuum: bool = false
     pub hub: bool = false
+    pub zones: Vec<Zone> = []
     pub layout: std.json.Value = .Null
     pub aliases: std.json.Value = .Null
     pub status: std.json.Value = .Null

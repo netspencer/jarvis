@@ -1,0 +1,155 @@
+namespace core
+
+@derive(Copy)
+pub struct Point { pub x:f64, pub y:f64 }
+pub struct Zone { pub vertices:Vec<Point>, pub pin:str }
+
+priv fn skip(s:[u8],mut i:u64) {
+    while i<s.len() && (s[i]==32 || s[i]==44) { i+=1 }
+}
+
+priv fn coord(s:[u8],mut i:u64) -> Option<f64> {
+    skip(s,mut i)
+    let start=i
+    if i<s.len() && s[i]==45 { i+=1 }
+    while i<s.len() && ((s[i]>=48 && s[i]<=57) || s[i]==46) { i+=1 }
+    if i==start || i-start>32 { return .None }
+    let x=std.num.parse_f64(std.text.from_utf8_lossy(s[start..i])) ?? return .None
+    .Some(x)
+}
+
+// Exactly the straight-line SVG subset emitted by Ecovacs floor_plan.
+// Unsupported or malformed paths stay visible but have no selectable region.
+priv fn vertices(s:[u8]) -> Vec<Point> {
+    let points:Vec<Point>=[]
+    if s.is_empty() || s[0]!='M' { return [] }
+    let i=1u64
+    let op='M'
+    let x=0.0
+    let y=0.0
+    while i<s.len() {
+        skip(s,mut i)
+        if i==s.len() { break }
+        let ch=s[i]
+        if ch=='z' || ch=='Z' {
+            if points.len()>=3 && i+1==s.len() { return points }
+            return []
+        }
+        if ch=='l' || ch=='L' || ch=='H' || ch=='h' || ch=='V' || ch=='v' {
+            op=ch
+            i+=1
+        }
+        let n=coord(s,mut i) ?? return []
+        match op {
+            'H' => x=n
+            'V' => y=n
+            'h' => x+=n
+            'v' => y+=n
+            _ => {
+                let m=coord(s,mut i) ?? return []
+                x=if op=='l' {x+n} else {n}
+                y=if op=='l' {y+m} else {m}
+            }
+        }
+        if x.abs()>200000.0 || y.abs()>200000.0 || points.len()>=65536 { return [] }
+        points.push(Point {x,y})
+    }
+    []
+}
+
+// Nonzero winding matches SVG fill. Also measure clearance from the edges
+// for label placement in concave rooms.
+priv fn clearance(points:Vec<Point>,x:f64,y:f64) -> f64 {
+    if points.is_empty() { return -1.0 }
+    let a=points[points.len()-1]
+    let winding=0i64
+    let best=1.0e20
+    for b in points {
+        let dx=b.x-a.x
+        let dy=b.y-a.y
+        let length=dx*dx+dy*dy
+        if length>0.0 {
+            if (a.y>y)!=(b.y>y) && x<a.x+(y-a.y)*dx/dy {
+                if b.y>a.y { winding+=1 } else { winding-=1 }
+            }
+            let t=std.num.clamp(((x-a.x)*dx+(y-a.y)*dy)/length,0.0,1.0)
+            let u=x-a.x-dx*t
+            let v=y-a.y-dy*t
+            best=std.num.min(best,u*u+v*v)
+        }
+        a=b
+    }
+    if winding==0 { -1.0 } else { best.sqrt() }
+}
+
+priv fn pin(p:Vec<Point>) -> str {
+    if p.is_empty() { return "" }
+    let left=p[0].x
+    let right=left
+    let top=p[0].y
+    let bottom=top
+    for v in p {
+        left=std.num.min(left,v.x)
+        right=std.num.max(right,v.x)
+        top=std.num.min(top,v.y)
+        bottom=std.num.max(bottom,v.y)
+    }
+    let w=right-left
+    let h=bottom-top
+    let best= -1000000.0
+    let point=""
+    for i in 0..25 {
+        for j in 0..25 {
+            let x=left+(i.to_f64()+0.5)*w/25.0
+            let y=top+(j.to_f64()+0.5)*h/25.0
+            let radius=clearance(p,x,y)
+            if radius<=0.0 { continue }
+            let score=radius-((x-left-w/2.0).abs()+(y-top-h/2.0).abs())/20.0
+            if score>best {
+                best=score
+                point="$x $y"
+            }
+        }
+    }
+    point
+}
+
+pub fn zones(layout:std.json.Value) -> Vec<Zone> {
+    let rooms=field(layout,"rooms")
+    let list:Vec<Zone>=[]
+    for i in 0..rooms.len() {
+        let p=vertices(text(rooms.at(i) ?? .Null,"path"))
+        let label=pin(p)
+        list.push(Zone {vertices:move p,pin:move label})
+    }
+    list
+}
+
+pub fn room_at(a:App,x:f64,y:f64) -> std.json.Value {
+    for i in 0..a.zones.len() {
+        if clearance(a.zones[i].vertices,x,y)>=0.0 {
+            return field(a.layout,"rooms").at(i) ?? .Null
+        }
+    }
+    .Null
+}
+
+pub fn location(a:App) -> str {
+    if a.replay { return "" }
+    let p=if !a.robot.is_array() && text(a.status,"state")=="docked" {a.dock.clone()} else {a.robot.clone()}
+    let x=std.num.parse_f64((p.at(0) ?? .Null).encode()) ?? return ""
+    let y=std.num.parse_f64((p.at(1) ?? .Null).encode()) ?? return ""
+    let r=room_at(a,x,y)
+    if r.is_object() { " · ${esc(room_name(a,r))}" } else { "" }
+}
+
+test "map geometry handles relative segments and avoids a concave cutout" {
+    let p=vertices("M-5-5h10v3h-7v7h-3z")
+    assert p.len()==6
+    assert clearance(p,0.0,0.0)<0.0 && clearance(p,-4.0,3.0)>0.0
+    let label=pin(p).split(" ")
+    assert clearance(p,std.num.parse_f64(label[0])?,std.num.parse_f64(label[1])?)>0.0
+    assert vertices("M0 0H50V100H0Z").len()==4
+    assert vertices("M0 0l1-2-2-3z").len()==3
+    assert vertices("M0 0Q0 2z").is_empty()
+}

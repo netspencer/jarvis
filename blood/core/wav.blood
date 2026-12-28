@@ -1,0 +1,52 @@
+namespace core
+
+// Web Audio supplies mono IEEE Float32 samples. Average each input window
+// and saturate to signed 16-bit PCM for providers that need a WAV upload.
+pub fn wav(input:[u8],rate:u32) -> Vec<u8> {
+    let count=input.len()/4
+    if rate<8000 || rate>192000 || count==0 || input.len()%4!=0 || count>rate.to_u64()*21 { return [] }
+    let hz=std.num.min(rate,16000u32)
+    let src=rate.to_u64()
+    let dst=hz.to_u64()
+    let frames=std.num.max(1u64,(count*dst+src/2)/src)
+    let size=(frames*2).to_u32()
+    let w=std.bytes.Writer.with_capacity(44+frames*2)
+    w.push_bytes("RIFF")
+    w.push_u32_le(size+36)
+    w.push_bytes("WAVEfmt ")
+    w.push_u32_le(16)
+    w.push_u16_le(1)
+    w.push_u16_le(1)
+    w.push_u32_le(hz)
+    w.push_u32_le(2*hz)
+    w.push_u16_le(2)
+    w.push_u16_le(16)
+    w.push_bytes("data")
+    w.push_u32_le(size)
+    let reader=std.bytes.Reader.new(input)
+    let start=0u64
+    for frame in 1..frames+1 {
+        let end=std.num.min(count,(frame*src+dst/2)/dst)
+        let sum=0.0
+        for _ in start..end {
+            let bits=reader.u32_le() ?? return []
+            let sample=f32.from_bits(bits).to_f64()
+            if sample.abs()<1000000.0 { sum+=sample }
+        }
+        let v=std.num.clamp(sum/(end-start).to_f64(),-1.0,1.0)
+        let pcm=(v*(if v<0.0 {32768.0} else {32767.0})).to_i32()
+        w.push_u16_le((if pcm<0 {pcm+65536} else {pcm}).to_u16())
+        start=end
+    }
+    w.into_vec()
+}
+
+test "WAV header and downsampling preserve silence and saturate peaks" {
+    let samples:Vec<u8>=[0,0,128,63,0,0,128,63,0,0,128,191,0,0,128,191,0,0,128,63,0,0,128,191]
+    let data=wav(samples,32000)
+    assert data.len()==50 && data[4]==42 && data[40]==6
+    assert data[24]==128 && data[25]==62
+    assert data[44]==255 && data[45]==127 && data[46]==0 && data[47]==128
+    assert data[48]==0 && data[49]==0
+    assert wav(samples,0).is_empty() && wav(samples[0..3],48000).is_empty()
+}

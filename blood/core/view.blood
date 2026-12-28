@@ -115,7 +115,7 @@ pub fn header(a: App, mut f: Frame) {
     let station = esc(text(a.status,"station").replace("_"," "))
     let level = if field(a.status,"battery").is_number() { "${num(a.status,"battery")}% battery" } else { "" }
     let timestamp = num(a.status,"observed_at")
-    let info = "<small>ECOVACS · T90S OMNI</small><div class='row'><h1>$label<span id='location'></span></h1><b>$level</b></div>"
+    let info = "<small>ECOVACS · T90S OMNI</small><div class='row'><h1>$label<span id='location'>${location(a)}</span></h1><b>$level</b></div>"
     if timestamp > 0 { info.push("<p>Station · $station &nbsp; Updated <time data-time='$timestamp'></time></p>") }
     let request = field(a.layout,"last_request")
     if flag(a.layout,"cached") { info.push("<p>Saved floor plan · waiting for a live map before cleaning.</p>") }
@@ -143,14 +143,19 @@ pub fn floor(a: App, mut f: Frame) {
     let rev = text(a.layout,"revision")
     if rev.is_empty() { return }
     let zones = ""
+    let labels = ""
     let rooms = field(a.layout,"rooms")
     for i in 0..rooms.len() {
         let r = rooms.at(i) ?? .Null
         let id = num(r,"id")
         let style = if a.selected == "$id" { "chosen" } else { "" }
+        if i<a.zones.len() && !a.zones[i].pin.is_empty() {
+            labels.push("<g data-pin='$id' transform='translate(${a.zones[i].pin})'><g class='upright'><circle r='7'/><text y='2.6'>$id</text></g></g>")
+        }
         zones.push("<path class='$style' data-room='$id' data-name='${esc(room_name(a,r))}' d='${esc(text(r,"path"))}'/>")
     }
     f.html.insert("zones",move zones)
+    f.html.insert("labels",move labels)
     f.bounds = text(a.layout,"viewBox")
     if flag(a.layout,"has_model") { f.scene = rev.clone() }
     let space = !a.flat && !f.scene.is_empty()

@@ -2,6 +2,8 @@ namespace core
 
 pub fn voice_view(a: App, mut f: Frame) {
     f.turn = a.turn.clone()
+    if f.effect=="speak" { f.audio_url="/api/turns/${a.turn}/audio" }
+    if f.effect=="record" { f.capture_ms=20000 }
     let html = ""
     if a.recording {
         html.push(button("finish","","Send recording","primary",true))

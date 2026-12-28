@@ -1,6 +1,9 @@
 namespace core
 
 pub struct Screen {
+    pub connected: bool = false
+    pub after_paint: str = ""
+    pub next: str = ""
     pub session: str = ""
     pub pending: str = ""
     pub shown: bool = false
@@ -9,6 +12,8 @@ pub struct Screen {
 }
 
 priv fn blank(mut s: Screen, mut f: Frame) {
+    s.after_paint = ""
+    s.next = ""
     s.shown = false
     s.pending = ""
     s.revision = 0
@@ -46,7 +51,8 @@ priv fn incoming(mut s: Screen, msg: std.json.Value, mut f: Frame) {
             s.shown = true
             s.revision = revision
             f.html.insert("root",groceries_card(field(msg,"items")))
-            f.socket = "{\"type\":\"render_ack\",\"presentation_session_id\":${std.json.encode(id)},\"command_id\":${std.json.encode(command)},\"revision\":$revision}"
+            f.paint = true
+            s.after_paint = "{\"type\":\"render_ack\",\"presentation_session_id\":${std.json.encode(id)},\"command_id\":${std.json.encode(command)},\"revision\":$revision}"
             f.deadline = std.num.clamp(num(msg,"deadline_ms"),1,3000)
             f.idle = std.num.clamp(num(msg,"idle_timeout_seconds"),1,120)
         }
@@ -79,6 +85,9 @@ pub fn screen_update(mut s: Screen, e: Event) -> Frame {
         "/api/display/auth/status" => {
             if flag(e.data,"authenticated") {
                 blank(mut s,mut f)
+                s.connected=true
+                s.next=r#"{"type":"connected"}"#
+                poll(mut s,mut f)
                 f.effect = "connect"
             } else {
                 f.html.insert("root","<section><h1>Pair display</h1><form><input type='password' required aria-label='Pairing code'><button>Pair</button></form></section>")
@@ -118,30 +127,56 @@ pub fn screen_update(mut s: Screen, e: Event) -> Frame {
             f.post = "/api/display/session/end"
             f.body = "{}"
         }
-        "message" => incoming(mut s,e.data,mut f)
+        "painted" => {
+            if s.shown && !s.pending.is_empty() && !s.after_paint.is_empty() {
+                s.next=s.after_paint.clone()
+                s.after_paint=""
+            }
+        }
+        "poll" => poll(mut s,mut f)
+        "/api/display/poll" => {
+            if !s.connected { return f }
+            incoming(mut s,e.data,mut f)
+            if s.connected { f.poll_ms=350 }
+        }
         "hide" => blank(mut s,mut f)
         "lost" => {
             s = Screen {}
             blank(mut s,mut f)
+            f.html.insert("root","Display unavailable. Retrying…")
+            f.retry_ms=2500
         }
         "timeout" => {
             blank(mut s,mut f)
             if e.value == "session_expired" { s.session = "" }
-            f.socket = "{\"type\":\"client_blanked\",\"reason\":${std.json.encode(e.value)}}"
+            s.next = "{\"type\":\"client_blanked\",\"reason\":${std.json.encode(e.value)}}"
         }
         _ => ()
     }
     f
 }
 
+// Take the outgoing message once. A lost ack never gets replayed on reconnect.
+priv fn poll(mut s:Screen,mut f:Frame) {
+    if !s.connected { return }
+    f.post="/api/display/poll"
+    f.timeout_ms=3500
+    f.body=if s.next.is_empty() {"{}"} else {s.next.clone()}
+    s.next=""
+}
+
 test "a blanked display rejects delayed updates and foreign sessions" {
-    let s = Screen { session:"my-tv" }
-    let event = Event { kind:"message", data:std.json.Value.parse(r#"{"type":"show_groceries","command_id":"x","presentation_session_id":"other","revision":2}"#)? }
+    let s = Screen { session:"my-tv",connected:true }
+    let event = Event { kind:"/api/display/poll", data:std.json.Value.parse(r#"{"type":"show_groceries","command_id":"x","presentation_session_id":"other","revision":2}"#)? }
     let _ = screen_update(mut s,event)
     assert !s.shown
     event.data = std.json.Value.parse(r#"{"type":"show_groceries","command_id":"x","presentation_session_id":"my-tv","revision":3,"items":[{"name":"juice","secret":"private"}]}"#)?
     let frame = screen_update(mut s,event)
-    assert s.shown && frame.socket.contains("render_ack")
+    assert s.shown && frame.paint
+    assert screen_update(mut s,Event {kind:"poll"}).body=="{}"
+    let _=screen_update(mut s,Event {kind:"painted"})
+    assert screen_update(mut s,Event {kind:"poll"}).body.contains("render_ack")
+    assert screen_update(mut s,Event {kind:"poll"}).body=="{}"
     assert !std.json.encode(frame).contains("private")
     let _ = screen_update(mut s,Event {kind:"timeout",value:"ack_timeout"})
     event.data = std.json.Value.parse(r#"{"type":"update_groceries","presentation_session_id":"my-tv","revision":4}"#)?

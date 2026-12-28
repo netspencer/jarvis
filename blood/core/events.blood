@@ -126,18 +126,26 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
             voice_view(a,mut f) }
         return
     }
+    if e.kind.starts_with("/api/turns/") && e.kind.ends_with("/continue") {
+        if a.turn.is_empty() || e.kind!="/api/turns/${a.turn}/continue" { return }
+        finish_turn(mut a,e,mut f)
+        voice_view(a,mut f)
+        return
+    }
     if e.kind == "fail" {
         if e.value=="/api/connections" {
             f.html.insert("feeds","<p>Offline. Agenda unavailable and home state unknown.</p>")
             return
         }
-        if e.value == "/api/turns" && text(e.data,"turn") != a.turn { return }
+        let turn=e.value == "/api/turns" || e.value.ends_with("/continue")
+        if turn && text(e.data,"turn") != a.turn { return }
+        if e.value.ends_with("/stop") { return }
         if e.value == "/api/vacuum" { readings(mut a,e,mut f)
             header(a,mut f)
             choices(a,mut f)
             overlay(a,mut f)
         } else if e.value != "/api/vacuum/rooms" && e.value != "/api/vacuum/history" {
-            if e.value == "/api/commands" || e.value == "/api/turns" { a.busy = false
+            if e.value == "/api/commands" || turn { a.busy = false
                 voice_view(a,mut f) }
             f.html.insert("notice",if e.value == "/api/auth/pair" { "Pairing failed. Check the code." } else { "No confirmation. Check Jarvis before retrying." })
         }
@@ -176,6 +184,7 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
                 latest(mut a)
                 a.aliases = .Null
                 a.revision = rev.clone()
+                a.zones=zones(e.data)
                 a.robot = .Null
                 a.dock = .Null
                 a.live = .Null
@@ -198,13 +207,14 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
             refresh(a,mut f)
         }
         "/api/turns" => {
-            if text(e.data,"turn_id") != a.turn { return }
-            a.busy = false
-            a.audio = flag(e.data,"audio_available")
-            if a.audio { f.effect = "speak" }
-            f.html.insert("answer",esc(text(e.data,"response_text")))
-            f.html.insert("notice","")
-            refresh(a,mut f)
+            if a.turn.is_empty() || text(e.data,"turn_id")!=a.turn { return }
+            if text(e.data,"status")=="pending" {
+                f.post="/api/turns/${a.turn}/continue"
+                f.body="{}"
+                f.turn=a.turn.clone()
+                return
+            }
+            finish_turn(mut a,e,mut f)
         }
         "aliases" => a.aliases = e.data.clone()
         "space" => a.flat = false
@@ -214,9 +224,17 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
             f.html.insert("notice","3D unavailable. Showing the floor plan.")
         }
         "trail" => a.trail = !a.trail
-        "room" => {
-            if !a.replay && a.waiting == 0 && !a.busy && can_start(a.layout,a.status,a.revision,e.value) {
-                a.selected = e.value.clone()
+        "tap" | "room" => {
+            let id=e.value.clone()
+            if e.kind=="tap" {
+                let x=std.num.parse_f64(field(e.data,"x").encode()) ?? return
+                let y=std.num.parse_f64(field(e.data,"y").encode()) ?? return
+                let room=room_at(a,x,y)
+                if !room.is_object() { return }
+                id=field(room,"id").encode()
+            }
+            if !a.replay && a.waiting==0 && !a.busy && can_start(a.layout,a.status,a.revision,id) {
+                a.selected=move id
             }
         }
         "tick" => {
@@ -234,4 +252,24 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
         if !a.hub { floor(a,mut f)
             overlay(a,mut f) }
     }
+}
+
+priv fn finish_turn(mut a:App,e:Event,mut f:Frame) {
+    if text(e.data,"turn_id")!=a.turn { return }
+    a.busy=false
+    a.audio=flag(e.data,"audio_available")
+    if a.audio { f.effect="speak" }
+    f.html.insert("answer",esc(text(e.data,"response_text")))
+    f.html.insert("notice","")
+    refresh(a,mut f)
+}
+
+test "an assistant continuation belongs to one active turn" {
+    let a=App {paired:true,turn:"t",busy:true}
+    let pending=Event {kind:"/api/turns",data:std.json.Value.parse(r#"{"turn_id":"t","status":"pending"}"#)?}
+    assert update(mut a,Event {kind:pending.kind.clone(),data:pending.data.clone()}).post=="/api/turns/t/continue"
+    let _=update(mut a,Event {kind:"stop"})
+    assert update(mut a,move pending).post.is_empty()
+    let late=update(mut a,Event {kind:"/api/turns/t/continue",data:std.json.Value.parse(r#"{"turn_id":"t","audio_available":true}"#)?})
+    assert !a.audio && late.effect.is_empty()
 }

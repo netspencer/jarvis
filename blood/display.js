@@ -1,61 +1,27 @@
 import { openSession } from './bridge'
 
-const dispatch = await openSession('./jarvis-tv.wasm', 'jarvis_display')
+const {dispatch} = await openSession('./jarvis-tv.wasm', 'jarvis_display')
 const root = document.getElementById('root')
-let channel, idle, expiry, ack, paint, retry, epoch = 0
+let idle, expiry, ack, paint, retry, poll, epoch = 0
 
-async function request(path, body) {
+async function request(path, body, timeout) {
   const version = epoch
   try {
-    const response = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body} : {})
+    const response = await fetch(path, {signal:AbortSignal.timeout(timeout || 10000),
+      ...(body ? {method:'POST', headers:{'Content-Type':'application/json'}, body} : {})})
     if (!response.ok) throw Error()
     const data = await response.text()
     if (version === epoch) send(path, '', data ? JSON.parse(data) : {})
   } catch {
-    if (version !== epoch) return
-    disconnect()
-    root.textContent = 'Display unavailable. Retrying…'
+    if (version === epoch) disconnect()
   }
 }
 
 function disconnect() {
   epoch++
-  clearTimeout(expiry)
-  clearTimeout(retry)
-  channel?.close()
-  channel = undefined
+  for (const timer of [idle, expiry, ack, retry, poll]) clearTimeout(timer)
+  cancelAnimationFrame(paint)
   send('lost')
-  retry = setTimeout(() => send('boot'), 2500)
-}
-
-function connect() {
-  // Serialize display events and never retry a lost acknowledgement.
-  channel?.close()
-  let closed = false, timer, deadline
-  const messages = [{type:'connected'}]
-  channel = {
-    send: message => messages.push(JSON.parse(message)),
-    close() { closed=true; clearTimeout(timer); clearTimeout(deadline) }
-  }
-  async function poll() {
-    deadline = setTimeout(() => { if (!closed) disconnect() }, 3500)
-    try {
-      const res = await fetch('/api/display/poll', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body:JSON.stringify(messages.shift() ?? {})})
-      if (!res.ok) throw Error()
-      const data = await res.json()
-      if (closed) return
-      clearTimeout(deadline)
-      send('message','',data)
-      if (!closed) timer = setTimeout(poll,350)
-    } catch { if (!closed) disconnect() }
-  }
-  poll()
-}
-
-function write(message) {
-  if (channel) channel.send(message)
-  else disconnect()
 }
 
 function send(kind, value, data) {
@@ -67,9 +33,10 @@ function send(kind, value, data) {
     cancelAnimationFrame(paint)
     clearTimeout(ack)
   }
-  if (frame.effect === 'connect') connect()
+  if (frame.retry_ms) retry = setTimeout(() => send('boot'),frame.retry_ms)
+  if (frame.poll_ms) poll = setTimeout(() => send('poll'),frame.poll_ms)
   for (const path of frame.reads) request(path)
-  if (frame.post) request(frame.post, frame.body)
+  if (frame.post) request(frame.post, frame.body, frame.timeout_ms)
   if (frame.expires) {
     clearTimeout(expiry)
     expiry = setTimeout(() => send('timeout','session_expired'), Date.parse(frame.expires) - Date.now())
@@ -81,9 +48,9 @@ function send(kind, value, data) {
   if (frame.deadline) {
     ack = setTimeout(() => send('timeout','ack_timeout'), frame.deadline)
     paint = requestAnimationFrame(() => {
-      paint = requestAnimationFrame(() => write(frame.socket))
+      paint = requestAnimationFrame(() => send('painted'))
     })
-  } else if (frame.socket) write(frame.socket)
+  }
 }
 
 root.onclick = event => {

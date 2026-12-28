@@ -68,6 +68,8 @@ test('Blood controller separates selection, dispatch, live position, and replay'
   await page.goto(house.home);
   await expect(page.locator('#robot')).toHaveAttribute('data-xy','5 5');
   await expect(page.locator('#stage.space')).toBeVisible();
+  await expect(page.locator('#location')).toContainText('Office');
+  await expect(page.locator('#labels [data-pin="3"] text')).toHaveText('3');
   await expect(page.locator('#choices')).toContainText('Den');
   await expect(page.locator('#groceries img')).toHaveCount(0);
   await expect(page.locator('#groceries')).toContainText('<img src=x>');
@@ -85,6 +87,7 @@ test('Blood controller separates selection, dispatch, live position, and replay'
   expect(commands).toEqual([]);
   await page.getByText('Clean Office').click();
   await expect(page.locator('#robot')).toHaveAttribute('data-xy','75 50');
+  await expect(page.locator('#location')).toContainText('Den');
   await expect(page.locator('#route path')).toHaveAttribute('d','M5 5L8 6M72 50L75 50');
   expect(commands).toEqual([{request_id:expect.any(String), operation:'vacuum.clean_room', args:{room_id:3,revision:'abc'}}]);
   await page.getByLabel('Ask Jarvis').fill('Test');
