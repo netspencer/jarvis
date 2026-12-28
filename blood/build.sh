@@ -16,6 +16,7 @@ mkdir -p bin ../.local/native
 BLOOD_CC="${BLOOD_WASM_CC:-$(brew --prefix llvm)/bin/clang}" blood --frozen build browser.open --target wasm32-unknown-unknown --emit cdylib --opt z -o public/app.wasm
 
 [ -x ../web/node_modules/.bin/esbuild ] || npm ci --prefix ../web
+npm --prefix ../web run typecheck
 bundle() {
   ../web/node_modules/.bin/esbuild "$1" --bundle --format=esm --minify --outfile="$2"
 }
@@ -25,10 +26,3 @@ cp display.html public/display.html
 ./pack.sh
 node --test agent.test.mjs
 ./mac-app.sh
-if [ "${1:-}" = --with-baseline ]; then
-  npm --prefix ../web run build
-  assets=../web/dist/assets
-  cp public/jarvis-tv.js "$assets/jarvis-tv.js"
-  cp display.html "$assets/jarvis-tv.html"
-  cp public/app.wasm "$assets/jarvis-tv.wasm"
-fi

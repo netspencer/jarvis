@@ -1,6 +1,6 @@
 # Running Jarvis in Blood
 
-The [baseline](https://github.com/netspencer/jarvis/tree/baseline/pre-blood) points to `92b6940`. This branch runs a standalone Blood controller, display, reminder scheduler and Ecovacs observer. The preview has a separate database and can control the same home.
+The [baseline](https://github.com/netspencer/jarvis/tree/baseline/pre-blood) points to `92b6940`. Jarvis runs a standalone Blood controller, display, reminder scheduler and Ecovacs observer. The database and device files stay private to the installation.
 
 ## Stack decision
 
@@ -29,7 +29,7 @@ Blood 0.0.25 compiles the native services and the browser state machines. Both w
 
 The [Blood server](../blood/server) uses the existing [SQLite schema](../migrations) with [additive tables](../blood/server/schema.sql). [Platform bindings](../blood/server/platform.c) call system SQLite, libcurl, macOS Keychain, CommonCrypto, OpenSSL EVP, liblzma and Zstandard. SQL, permissions, protocol handling and household state transitions live in Blood. [Controller](../blood/host.js) and [display](../blood/display.js) hosts supply browser APIs. [Blood WebAssembly](../blood/browser/port.blood) supplies the application views and interaction state. The controller reuses [Three.js rendering](../web/src/floorScene.ts) and [media handling](../web/src/voice.ts).
 
-The Rust implementation, Python discovery script and React frontend remain for comparison and rollback. The standalone processes have no dependency on those services or on ports 8787 and 8788. The previous [deployment runbook](runbook.md) still describes the baseline.
+The [previous implementation and deployment guide](https://github.com/netspencer/jarvis/tree/baseline/pre-blood) are preserved in the rollback tag. Stop its jobs before starting Jarvis. Use a separate checkout and a copy of the pre-cutover database if you need to roll back. Never run both observers against a robot at once.
 
 ## Build and run on Apple Silicon
 
@@ -50,11 +50,11 @@ npm ci --prefix web
 
 Use the two five-minute codes on their respective pages. Never paste codes in an issue or log. `preview.sh` runs this login's loopback services. Use `./blood/preview.sh stop` to unload them. After rebuilding, stop and start to pick up the new executable. The binary embeds both web clients and database migrations. Set an absolute `JARVIS_DB` outside the `blood/` working directory. Use `bin/jarvis devices` and `bin/jarvis revoke ID` locally.
 
-The default database is `.local/native/house.sqlite`. Set `JARVIS_DB` to an absolute file in a private directory for a different instance. Keep the original household runtime separate. A copied database has independent edits and revocation state. Cookies on the same host can overlap across ports. Use separate browser profiles for independent installations. Never run two observers issuing commands to the same physical device.
+The default database is `.local/native/house.sqlite`. Set `JARVIS_DB` to an absolute file in a private directory for a different instance. A copied database has independent edits and revocation state. Cookies on the same host can overlap across ports. Use separate browser profiles for independent installations. Never run two observers issuing commands to the same physical device.
 
 ## Ecovacs US
 
-The [pinned DeebotUniverse client](https://github.com/DeebotUniverse/client.py/tree/35173e72d9582263c418e878b1796e8225b5d4c5) was the protocol reference for [sign-in](../blood/server/enroll.blood), [portal requests](../blood/server/ecovacs.blood), [geometry](../blood/server/map.blood) and [trace decoding](../blood/server/tracking.blood). The optional setup step downloads one pinned reference file, verifies its checksum and imports the client configuration locally. It does not execute Python. Keep the resulting files private.
+The [pinned DeebotUniverse client](https://github.com/DeebotUniverse/client.py/tree/35173e72d9582263c418e878b1796e8225b5d4c5) was the protocol reference for [sign-in](../blood/server/enroll.blood), [portal requests](../blood/server/ecovacs.blood), [geometry](../blood/pkg/ecovacs/map.blood) and [trace decoding](../blood/pkg/ecovacs/tracking.blood). The optional setup step downloads one pinned reference file, verifies its checksum and imports the client configuration locally. It does not execute Python. Keep the resulting files private.
 
 ```sh
 export JARVIS_ECOVACS_DIR="$PWD/.local/ecovacs"
@@ -74,10 +74,10 @@ The controller polls every two seconds while visible. Radio and cloud delays aff
 
 The preview script does not configure cloud speech, Anthropic or Home Assistant secrets. The standalone CLI can run with a private environment. Use `JARVIS_PROFILE=live` and the relevant `ANTHROPIC_API_KEY`, `JARVIS_ANTHROPIC_MODEL`, `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` settings for cloud features. An intentional recording goes to ElevenLabs. A request outside the local grammar may send its transcript to Anthropic. Transcripts and replies are stored in SQLite. Audio is processed in memory. Replaying a live voice reply requests synthesis again and may incur provider charges.
 
-The [assistant](../blood/server/assistant.blood) handles one operation per turn. Its local grammar includes “Add milk to groceries”, “List reminders”, “Show groceries” and “Vacuum status”. The browser releases the second phase only for an active turn. Cancellation cannot recall external operations already submitted. The full baseline multi-step conversation loop, remote access, general-purpose discovery and regions outside the US are outside this version. Synchronous provider calls can delay the controller. Home Assistant uses `HA_URL`, `HA_TOKEN`, `HA_SCENE_NAME`, `HA_SCENE_ENTITY` and optionally `HA_VACUUM_ENTITY`. Use HTTPS or loopback. Direct Ecovacs mode takes precedence over a hub vacuum.
+The [assistant](../blood/server/assistant.blood) handles one operation per turn. Its local grammar includes “Add milk to groceries”, “List reminders”, “Show groceries” and “Vacuum status”. The browser releases the second phase only for an active turn. Cancellation cannot recall external operations already submitted. The assistant supports single-step requests. General-purpose discovery and regions outside the US are unsupported. See [home Mac and Rex](home-mac.md) for remote access. Synchronous provider calls can delay the controller. Home Assistant uses `HA_URL`, `HA_TOKEN`, `HA_SCENE_NAME`, `HA_SCENE_ENTITY` and optionally `HA_VACUUM_ENTITY`. Use HTTPS or loopback. Direct Ecovacs mode takes precedence over a hub vacuum.
 
 ## Recovery and testing
 
-From `blood/`, run `bin/jarvis verify` and `bin/jarvis backup /absolute/new-file.sqlite`. An existing destination is refused. Restore offline into a fresh path using `JARVIS_DB=/absolute/new-home.sqlite bin/jarvis restore /absolute/backup.sqlite`. Confirm integrity and pair again before switching over. Restores revoke sessions and discard pending physical actions. Backups contain private household data. The baseline's scheduled backup scripts do not cover this preview.
+From `blood/`, run `bin/jarvis verify` and `bin/jarvis backup /absolute/new-file.sqlite`. An existing destination is refused. Restore offline into a fresh path using `JARVIS_DB=/absolute/new-home.sqlite bin/jarvis restore /absolute/backup.sqlite`. Confirm integrity and pair again before switching over. Restores revoke sessions and discard pending physical actions. Backups contain private household data. Backups are manual.
 
-The normal build runs Blood tests. Run `(cd web && npx playwright test native.spec.ts)` for the [standalone test](../web/tests/native.spec.ts) with isolated listeners and a disposable database. It excludes live provider keys and device configuration. For a differential check against the baseline, run `./blood/build.sh --with-baseline`, `cargo build`, `cargo test` and `npm --prefix web run test:e2e`. Install Chromium with `(cd web && npx playwright install chromium)` if needed. A passing suite does not certify real-world device movement, live provider behavior or first-time sign-in.
+The build runs Blood tests, browser type checks and the HTTP and MCP integration test. Run `./blood/check-packages.sh` to build the standalone example, followed by `npm --prefix web run test:e2e` for browser tests. The [test fixture](../web/tests/helpers/server.ts) launches the packaged binary in an empty directory with a disposable database and no real provider keys or device credentials. Install Chromium with `(cd web && npx playwright install chromium)` if needed. The suite exercises simulated movement and recordings. Live providers and physical movement require separate verification.

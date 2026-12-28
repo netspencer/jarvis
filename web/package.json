@@ -1,27 +1,20 @@
 {
-  "name": "jarvis-web",
+  "name": "jarvis-browser",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
     "three": "^0.180.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.51.1",
     "@types/node": "^22.13.10",
-    "@types/react": "^19.0.10",
-    "@types/react-dom": "^19.0.4",
     "@types/three": "^0.180.0",
-    "@vitejs/plugin-react": "^4.3.4",
     "esbuild": "0.25.12",
-    "typescript": "^5.7.3",
-    "vite": "^6.2.0"
+    "typescript": "^5.7.3"
   }
 }

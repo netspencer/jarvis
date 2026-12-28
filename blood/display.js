@@ -2,7 +2,7 @@ import { openSession } from './bridge'
 
 const dispatch = await openSession('./jarvis-tv.wasm', 'jarvis_display')
 const root = document.getElementById('root')
-let socket, idle, expiry, ack, paint, retry, epoch = 0
+let channel, idle, expiry, ack, paint, retry, epoch = 0
 
 async function request(path, body) {
   const version = epoch
@@ -22,50 +22,39 @@ function disconnect() {
   epoch++
   clearTimeout(expiry)
   clearTimeout(retry)
-  if (socket) {
-    socket.onclose = socket.onmessage = null
-    socket.close()
-    socket = undefined
-  }
+  channel?.close()
+  channel = undefined
   send('lost')
   retry = setTimeout(() => send('boot'), 2500)
 }
 
 function connect() {
-  if (location.pathname === '/') {
-    // Native display listener. Serialize events and never retry a lost ACK.
-    let closed = false, timer, deadline
-    const messages = [{type:'connected'}]
-    socket = {
-      readyState: WebSocket.OPEN,
-      send: message => messages.push(JSON.parse(message)),
-      close() { closed=true; clearTimeout(timer); clearTimeout(deadline) }
-    }
-    async function poll() {
-      deadline = setTimeout(() => { if (!closed) disconnect() }, 3500)
-      try {
-        const res = await fetch('/api/display/poll', {method:'POST',
-          headers:{'Content-Type':'application/json'},body:JSON.stringify(messages.shift() ?? {})})
-        if (!res.ok) throw Error()
-        const data = await res.json()
-        if (closed) return
-        clearTimeout(deadline)
-        send('message','',data)
-        if (!closed) timer = setTimeout(poll,350)
-      } catch { if (!closed) disconnect() }
-    }
-    poll()
-    return
+  // Serialize display events and never retry a lost acknowledgement.
+  channel?.close()
+  let closed = false, timer, deadline
+  const messages = [{type:'connected'}]
+  channel = {
+    send: message => messages.push(JSON.parse(message)),
+    close() { closed=true; clearTimeout(timer); clearTimeout(deadline) }
   }
-  socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws')
-  socket.onmessage = event => {
-    try { send('message', '', JSON.parse(event.data)) }
-    catch { disconnect() }
+  async function poll() {
+    deadline = setTimeout(() => { if (!closed) disconnect() }, 3500)
+    try {
+      const res = await fetch('/api/display/poll', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(messages.shift() ?? {})})
+      if (!res.ok) throw Error()
+      const data = await res.json()
+      if (closed) return
+      clearTimeout(deadline)
+      send('message','',data)
+      if (!closed) timer = setTimeout(poll,350)
+    } catch { if (!closed) disconnect() }
   }
-  socket.onclose = disconnect
+  poll()
 }
+
 function write(message) {
-  if (socket?.readyState === WebSocket.OPEN) socket.send(message)
+  if (channel) channel.send(message)
   else disconnect()
 }
 
@@ -109,8 +98,5 @@ setInterval(() => {
   const time = root.querySelector('time')
   if (time) time.textContent = new Date().toLocaleTimeString()
 }, 1000)
-setInterval(() => {
-  if (socket?.readyState === WebSocket.OPEN) write('{"type":"ping"}')
-}, 25000)
 window.addEventListener('pagehide', disconnect)
 send('boot')

@@ -1,50 +1,22 @@
-/target
-/web/node_modules
-/web/dist
-/web/test-results
-/web/playwright-report
-/.env
+# Browser dependencies and test output
+/web/node_modules/
+/web/test-results/
+/web/playwright-report/
+.DS_Store
+.env
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
-.DS_Store
-*.gem
-*.rbc
-/.config
-/coverage/
-/InstalledFiles
-/pkg/
-/spec/reports/
-/test/tmp/
-/test/version_tmp/
-/tmp/
+*.token
+client.conf
+ecovacs-rooms.json
 
-## Specific to RubyMotion:
-.dat*
-.repl_history
-build/
-
-## Documentation cache and generated files:
-/.yardoc/
-/_yardoc/
-/doc/
-/rdoc/
-
-## Environment normalisation:
-/.bundle/
-/lib/bundler/man/
-
-# for a library or gem, you might want to ignore these files since the code is
-# intended to run in multiple environments; otherwise, check them in:
-# Gemfile.lock
-# .ruby-version
-# .ruby-gemset
-
-# unless supporting rvm < 1.11.0 or doing something fancy, ignore this:
-.rvmrc
+# Ignore build residue when switching to or from the archived release.
+/target/
+/web/dist/
 
 # Local household state and private device data
 .env.*

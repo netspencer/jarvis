@@ -1,38 +1,15 @@
-import { expect, test } from '@playwright/test';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
+import { expect } from '@playwright/test';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { test } from './helpers/server';
 import { MOCK_MEDIA_INIT_SCRIPT } from './helpers/mockMedia';
 
-const blood = fileURLToPath(new URL('../../blood/', import.meta.url));
-const binary = path.join(blood,'bin/jarvis');
-test.skip(!fs.existsSync(binary),'Run blood/build.sh first');
-
-test('standalone Blood services pair, persist, synchronize, revoke and reject cross-role traffic', async ({ browser }) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-blood-')));
-  const cwd=dir; // The deployed binary must work without the repository or web assets.
-  // Deliberately exclude all real provider credentials and device configuration.
-  const env = { PATH: process.env.PATH, JARVIS_DB:path.join(dir,'home.sqlite'), TZ:'America/Los_Angeles', JARVIS_PROFILE:'test' };
-  const start = async (name:string, port:number) => {
-    const child=spawn(binary,[name],{cwd,env:{...env,JARVIS_PORT:String(port)}});
-    children.push(child);
-    await new Promise<void>((resolve,reject)=>{
-      child.once('exit', () => reject(Error('Blood listener exited before startup')));
-      child.stdout.once('data', data => String(data).includes('http://') ? resolve() : reject(Error('Database unavailable')));
-    });
-    return 'http://127.0.0.1:'+port;
-  };
-  const cli = (...args:string[]) => execFileSync(binary,args,{cwd,env,encoding:'utf8'}).trim();
-  const children:ChildProcess[]=[];
+test('standalone Blood services pair, persist, synchronize, revoke and reject cross-role traffic', async ({ browser, house }) => {
+  const {home,display,dir,cli,recover}=house;
   const client=await browser.newPage();
   const tv=await browser.newPage();
   client.setDefaultTimeout(6500);
   tv.setDefaultTimeout(6500);
   try {
-    const home=await start('serve',19891);
-    const display=await start('display',19892);
     const api=client.request;
     expect((await api.get(home+'/api/snapshot')).status()).toBe(401);
     expect((await api.get(display+'/api/snapshot')).status()).toBe(404);
@@ -61,10 +38,8 @@ test('standalone Blood services pair, persist, synchronize, revoke and reject cr
     await client.getByText('Dismiss',{exact:true}).click();
     await expect(tv.getByText('Cereal')).toHaveCount(0);
     const backup=path.join(dir,'backup.sqlite');
-    const restored=path.join(dir,'restored.sqlite');
     expect(cli('backup',backup)).toContain('Backup ready');
     expect(cli('backup',backup)).toContain('Backup failed');
-    const recover=(...args:string[]) => execFileSync(binary,args,{cwd,env:{...env,JARVIS_DB:restored},encoding:'utf8'});
     expect(recover('restore',backup)).toContain('Restored offline copy');
     expect(recover('verify')).toContain('Integrity OK');
     const devices=JSON.parse(recover('devices'));
@@ -92,7 +67,5 @@ test('standalone Blood services pair, persist, synchronize, revoke and reject cr
   } finally {
     await client.close();
     await tv.close();
-    for (const child of children) child.kill();
-    fs.rmSync(dir,{recursive:true,force:true});
   }
 });

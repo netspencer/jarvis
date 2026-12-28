@@ -1,39 +1,32 @@
-import { expect, test } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { DisposableJarvisServer, pairControllerPage } from './helpers/server';
+import { expect } from '@playwright/test';
+import { test, pairControllerPage } from './helpers/server';
 import { MOCK_MEDIA_INIT_SCRIPT } from './helpers/mockMedia';
 
-const assets = fileURLToPath(new URL('../../blood/public/', import.meta.url));
-test.skip(!fs.existsSync(path.join(assets, 'app.wasm')), 'Run blood/build.sh first');
-
-test('Blood display pairs, acknowledges grocery updates and blanks on dismiss and reload', async ({ browser }) => {
-  const server = await DisposableJarvisServer.start();
+test('Blood display pairs, acknowledges grocery updates and blanks on dismiss and reload', async ({ browser, house: server }) => {
   const control = await browser.newPage();
   const tv = await browser.newPage();
   try {
     await pairControllerPage(control, server, 'Test controller');
-    const issued = await server.issueDisplayCode('Test display');
-    await tv.goto(server.displayUrl + '/assets/jarvis-tv.html');
-    await tv.getByLabel('Pairing code').fill(issued.code);
+    const issued = server.cli('display-code','Test display');
+    await tv.goto(server.display);
+    await tv.getByLabel('Pairing code').fill(issued);
     await tv.getByRole('button', {name: 'Pair'}).click();
     await tv.getByText('Display settings').click();
     await tv.getByText('Test A').click();
     await tv.getByText(/Confirm · Enable/).click();
-    await expect(control.getByTestId('display-status-badge')).toContainText('Mac window ready');
-    await control.getByTestId('grocery-name-input').fill('Coffee');
-    await control.getByTestId('grocery-add-btn').click();
-    await expect(control.getByTestId('groceries-open-list')).toContainText('Coffee');
-    await control.getByTestId('show-display-btn').click();
+    await expect(control.locator('#display')).toContainText('Mac window ready');
+    await control.getByLabel('Grocery item').fill('Coffee');
+    await control.getByText('Add',{exact:true}).click();
+    await expect(control.locator('#groceries')).toContainText('Coffee');
+    await control.getByText('Show groceries').click();
     await expect(tv.getByText('Coffee')).toBeVisible();
-    await expect(control.getByTestId('dismiss-display-btn')).toBeEnabled();
-    await control.getByTestId('grocery-name-input').fill('Tea');
-    await control.getByTestId('grocery-add-btn').click();
+    await expect(control.getByText('Dismiss',{exact:true})).toBeEnabled();
+    await control.getByLabel('Grocery item').fill('Tea');
+    await control.getByText('Add',{exact:true}).click();
     await expect(tv.getByText('Tea')).toBeVisible();
-    await control.getByTestId('dismiss-display-btn').click();
+    await control.getByText('Dismiss',{exact:true}).click();
     await expect(tv.getByText('Coffee')).toHaveCount(0);
-    await control.getByTestId('show-display-btn').click();
+    await control.getByText('Show groceries').click();
     await expect(tv.getByText('Coffee')).toBeVisible();
     await tv.reload();
     await expect(tv.getByText('Display settings')).toBeAttached();
@@ -41,23 +34,18 @@ test('Blood display pairs, acknowledges grocery updates and blanks on dismiss an
   } finally {
     await control.close();
     await tv.close();
-    await server.stop();
   }
 });
 
-test('Blood controller separates selection, dispatch, live position, and replay', async ({ page }) => {
+test('Blood controller separates selection, dispatch, live position, and replay', async ({ page, house }) => {
   const commands: unknown[] = [];
   const points = [[5,5,false],[8,6,true],[72,50,false],[75,50,true]];
   const layout = { revision:'abc', has_model:true, viewBox:'0 0 100 100', rooms:[
     {id: 3, name:'Office', path:'M0 0H50V100H0Z'}, {id:4, name:'Hall', path:'M50 0H100V100H50Z'},
   ]};
   let state = 'docked';
-  await page.route('**/*', async route => {
-    const url = new URL(route.request().url());
-    const name = url.pathname.slice(1) || 'index.html';
-    if (['index.html', 'app.wasm', 'host.js', 'style.css'].includes(name)) {
-      return route.fulfill({path:path.join(assets, name)});
-    }
+  await page.route(house.home + '/api/**', async route => {
+    const name = new URL(route.request().url()).pathname.slice(1);
     if (name === 'api/commands') {
       commands.push(route.request().postDataJSON());
       state = 'cleaning';
@@ -76,7 +64,7 @@ test('Blood controller separates selection, dispatch, live position, and replay'
     };
     return route.fulfill({json:replies[name] ?? {}});
   });
-  await page.goto('http://127.0.0.1:19001/');
+  await page.goto(house.home);
   await expect(page.locator('#robot')).toHaveAttribute('data-xy','5 5');
   await expect(page.locator('#stage.space')).toBeVisible();
   await expect(page.locator('#choices')).toContainText('Den');
@@ -105,44 +93,99 @@ test('Blood controller separates selection, dispatch, live position, and replay'
   await expect(page.getByText(/Record ·/)).toBeEnabled();
 });
 
-test('Blood controller pairs and sends only confirmed recordings to the fake speech provider', async ({ page }) => {
-  const server = await DisposableJarvisServer.start();
+test('Blood controller pairs and sends only confirmed recordings to the fake speech provider', async ({ page, house: server }) => {
+  await page.addInitScript(MOCK_MEDIA_INIT_SCRIPT);
+  let uploads = 0;
+  page.on('request', req => { if (req.url() === server.home + '/api/turns') uploads++; });
+  await pairControllerPage(page,server,'Voice test');
+  await page.getByLabel('Grocery item').fill('Coffee');
+  await page.getByText('Add', {exact:true}).click();
+  await expect(page.locator('#groceries')).toContainText('Coffee');
+  await page.getByText('Undo', {exact:true}).click();
+  await expect(page.locator('#groceries')).not.toContainText('Coffee');
+  await page.getByLabel('Reminder', {exact:true}).fill('Laundry');
+  const tomorrow = new Date(Date.now() + 86400000);
+  await page.getByLabel('When').fill(tomorrow.toISOString().slice(0,10) + 'T13:00');
+  await page.getByText('Set reminder').click();
+  await expect(page.locator('#reminders')).toContainText('Laundry');
+  await page.getByText('Cancel', {exact:true}).click();
+  await expect(page.locator('#reminders')).not.toContainText('Laundry');
+  await page.getByText('Enable voice controls').click();
+  await page.getByText(/Record ·/).click();
+  await page.getByText('Discard').click();
+  expect(uploads).toBe(0);
+  await page.getByText(/Record ·/).click();
+  await page.getByText('Send recording').click();
+  await expect(page.locator('#answer')).toContainText(/milk/i);
+  await expect(page.locator('#groceries')).toContainText(/\bmilk\b/i);
+  await expect(page.getByText('Play reply')).toHaveCount(0); // No cloud TTS in test mode.
+  expect(uploads).toBe(1);
+  await page.getByText('Sign out').click();
+  await expect(page.getByText('Pair device')).toBeVisible();
+});
+
+test('two controllers synchronize and a revoked controller loses access', async ({browser,house}) => {
+  const first=await browser.newPage();
+  const second=await browser.newPage();
   try {
-    await page.addInitScript(MOCK_MEDIA_INIT_SCRIPT);
-    const issued = await server.issuePairCode('Voice test');
-    for (const file of ['index.html', 'app.wasm', 'host.js', 'style.css']) {
-      await page.route(server.controlUrl + '/' + file, route => route.fulfill({path:path.join(assets, file)}));
-    }
-    let uploads = 0;
-    page.on('request', req => { if (req.url() === server.controlUrl + '/api/turns') uploads++; });
-    await page.goto(server.controlUrl + '/index.html');
-    await page.getByLabel('Pairing code').fill(issued.code);
-    await page.getByText('Pair device').click();
-    await page.getByLabel('Grocery item').fill('Coffee');
-    await page.getByText('Add', {exact:true}).click();
-    await expect(page.locator('#groceries')).toContainText('Coffee');
-    await page.getByText('Undo', {exact:true}).click();
-    await expect(page.locator('#groceries')).not.toContainText('Coffee');
-    await page.getByLabel('Reminder', {exact:true}).fill('Laundry');
-    const tomorrow = new Date(Date.now() + 86400000);
-    await page.getByLabel('When').fill(tomorrow.toISOString().slice(0,10) + 'T13:00');
-    await page.getByText('Set reminder').click();
-    await expect(page.locator('#reminders')).toContainText('Laundry');
-    await page.getByText('Cancel', {exact:true}).click();
-    await expect(page.locator('#reminders')).not.toContainText('Laundry');
-    await page.getByText('Enable voice controls').click();
-    await page.getByText(/Record ·/).click();
-    await page.getByText('Discard').click();
-    expect(uploads).toBe(0);
-    await page.getByText(/Record ·/).click();
-    await page.getByText('Send recording').click();
-    await expect(page.locator('#answer')).toContainText(/milk/i);
-    await expect(page.locator('#groceries')).toContainText('Milk');
-    await expect(page.getByText('Play reply')).toBeEnabled();
-    expect(uploads).toBe(1);
-    await page.getByText('Sign out').click();
-    await expect(page.getByText('Pair device')).toBeVisible();
+    await pairControllerPage(first,house,'First');
+    await pairControllerPage(second,house,'Second');
+    await first.getByLabel('Grocery item').fill('Apples');
+    await first.getByText('Add',{exact:true}).click();
+    const item=second.locator('#groceries button').filter({hasText:'Apples'});
+    await expect(item).toHaveAttribute('data-act','check');
+    await item.click();
+    await expect(first.locator('#groceries button').filter({hasText:'Apples'})).toHaveAttribute('data-act','uncheck');
+    const id=(await (await second.request.get(house.home+'/api/auth/status')).json()).device_id;
+    house.cli('revoke',id);
+    await expect(second.getByLabel('Pairing code')).toBeVisible();
+    await expect(second.getByText('Apples',{exact:false})).toHaveCount(0);
+    expect((await first.request.get(house.home+'/api/snapshot')).status()).toBe(200);
   } finally {
-    await server.stop();
+    await first.close();
+    await second.close();
   }
+});
+
+test('a lost display acknowledgement blanks the card without retrying the action', async ({page,browser,house}) => {
+  await pairControllerPage(page,house,'Kitchen');
+  const tv=await browser.newPage();
+  try {
+    await tv.goto(house.display);
+    await tv.getByLabel('Pairing code').fill(house.cli('display-code','TV'));
+    await tv.getByRole('button',{name:'Pair'}).click();
+    await tv.getByText('Display settings').click();
+    await tv.getByText('Test B').click();
+    await tv.getByText(/Confirm · Enable/).click();
+    await expect(page.getByText('Show groceries')).toBeEnabled();
+    let dropped=0;
+    await tv.route('**/api/display/poll',route=>{
+      if (route.request().postDataJSON()?.type==='render_ack') {
+        dropped++;
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await page.getByText('Show groceries').click();
+    await expect.poll(()=>dropped).toBe(1);
+    await expect(tv.getByText('All caught up')).toHaveCount(0);
+    await expect.poll(async ()=>(await (await page.request.get(house.home+'/api/snapshot')).json()).display.active_card).toBe('blank');
+    expect(dropped).toBe(1);
+  } finally {
+    await tv.close();
+  }
+});
+
+test('Home Assistant controls send only the selected action', async ({page,house})=>{
+  const sent:unknown[]=[];
+  await page.route('**/api/auth/status',route=>route.fulfill({json:{authenticated:true,vacuum_enabled:true,vacuum_control:true}}));
+  await page.route('**/api/snapshot',route=>route.fulfill({json:{groceries:[],reminders:[]}}));
+  await page.route('**/api/vacuum',route=>route.fulfill({json:{state:'cleaning',battery:65}}));
+  await page.route('**/api/commands',route=>{
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({json:{operation:'vacuum.command',status:'accepted_unconfirmed_state'}});
+  });
+  await page.goto(house.home);
+  await page.getByRole('button',{name:'Pause',exact:true}).click();
+  await expect.poll(()=>sent).toEqual([{request_id:expect.any(String),operation:'vacuum.command',args:{action:'pause'}}]);
 });
