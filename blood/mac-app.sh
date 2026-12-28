@@ -2,9 +2,11 @@
 # Optional Finder bundle around the same executable as the home server.
 set -eu
 cd "$(dirname "$0")"
-app="$PWD/bin/Jarvis.app"
+dest="$PWD/bin"
+if [ "${1:-}" = --native-only ]; then dest="$dest/native"; fi
+app="$dest/Jarvis.app"
 mkdir -p "$app/Contents/MacOS"
-cp bin/jarvis "$app/Contents/MacOS/Jarvis.next"
+cp "$dest/jarvis" "$app/Contents/MacOS/Jarvis.next"
 mv "$app/Contents/MacOS/Jarvis.next" "$app/Contents/MacOS/Jarvis"
 file="$app/Contents/Info.plist"
 plutil -create xml1 "$file"

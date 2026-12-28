@@ -33,7 +33,9 @@ The [previous implementation and deployment guide](https://github.com/netspencer
 
 ## Build and run on Apple Silicon
 
-Install Xcode command line tools, Node and npm. The build targets Homebrew under `/opt/homebrew`. Apple Clang builds the native application. Homebrew LLVM builds the browser module. Use the pinned [Blood installer](https://blood-lang.org/install.sh) and LLVM with wasm32 support.
+For the Mac app, CLI and services without web assets, install the pinned Blood toolchain, Xcode command line tools and `brew install xz zstd openssl`. Run `./blood/build.sh --native-only`. This build skips Node, npm, the WebAssembly linker, browser bundles and browser tests. It embeds only the database migrations and schema. Run `blood/bin/native/jarvis agent` using the [same agent setup](house-protocol.md) and use `blood/bin/native/Jarvis.app` with the [desktop grant](home-mac.md). The executable keeps HTTP and MCP available. Controller and display HTML, scripts, CSS and Wasm return 404. The default build and preview jobs still use `blood/bin/jarvis`.
+
+For the web build, install Xcode command line tools, Node and npm. The build targets Homebrew under `/opt/homebrew`. Apple Clang builds the native application. Homebrew LLVM builds the browser module. Use the pinned [Blood installer](https://blood-lang.org/install.sh) and LLVM with wasm32 support.
 
 ```sh
 brew install llvm lld xz zstd openssl

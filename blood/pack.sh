@@ -3,6 +3,13 @@
 set -eu
 cd "$(dirname "$0")"
 root=$(pwd -P)
+dest="$root/bin"
+html="public/index.html public/style.css public/app.wasm public/host.js public/display.html public/jarvis-tv.js"
+if [ "${1:-}" = --native-only ]; then
+  dest="$root/bin/native"
+  html=""
+fi
+mkdir -p "$dest"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp -R workspace.blood package.lock server browser core examples pkg apple "$stage/"
@@ -16,9 +23,7 @@ sed -i '' "s|-L/opt/homebrew/lib|-Llib|" "$stage/server/package.blood"
   echo 'namespace server'
   echo 'priv fn resource(path:str) -> Vec<u8> needs {std.sys.Fs} {'
   echo '    let encoded=match path {'
-  for file in public/index.html public/style.css public/app.wasm public/host.js \
-      public/display.html public/jarvis-tv.js server/schema.sql \
-      ../migrations/001_core.sql ../migrations/002_reminders.sql; do
+  for file in $html server/schema.sql ../migrations/001_core.sql ../migrations/002_reminders.sql; do
     test -s "$file" && test ! -L "$file" || exit 1
     printf '        "%s" => "' "$file"
     base64 -i "$file" -o "$stage/resource.b64"
@@ -40,5 +45,5 @@ if otool -L jarvis | tail -n +2 | grep -Ev '^[[:space:]]*/(usr/lib|System/Librar
 fi
 mkdir smoke
 (cd smoke && JARVIS_DB="$stage/smoke/test.sqlite" ../jarvis devices | grep -Fx '[]')
-mv jarvis "$root/bin/jarvis.next"
-mv "$root/bin/jarvis.next" "$root/bin/jarvis"
+mv jarvis "$dest/jarvis.next"
+mv "$dest/jarvis.next" "$dest/jarvis"
