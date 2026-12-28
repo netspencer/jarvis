@@ -12,7 +12,9 @@ import tempfile
 import time
 import re
 import secrets
+import subprocess
 import sys
+from types import SimpleNamespace
 import warnings
 from getpass import GetPassWarning, getpass
 from pathlib import Path
@@ -23,13 +25,28 @@ from deebot_client.authentication import Authenticator, create_rest_config
 from deebot_client.commands.json.battery import GetBattery
 from deebot_client.commands.json.charge_state import GetChargeState
 from deebot_client.commands.json.work_state import GetWorkState
-from deebot_client.events import AvailabilityEvent, BatteryEvent, StateEvent
+from deebot_client.commands.json.map import GetCachedMapInfo, GetMapInfoV2, GetMapSetV2
+from deebot_client.events import AvailabilityEvent, BatteryEvent, StateEvent, RoomsEvent
+from deebot_client.events.map import CachedMapInfoEvent, MapInfoEvent
+from deebot_client.rs.map import MapData
 from deebot_client.events.station import StationEvent
 from deebot_client.exceptions import (
     AuthenticationError, DeviceVerificationRequiredError,
     InvalidAuthenticationError, InvalidVerificationCodeError,
 )
 from deebot_client.util import md5
+
+
+def mac_prompt(label, *, hidden=False):
+    # Prompt locally. Neither the parent process nor logs receive the answer.
+    script = ('display dialog "' + label + '" with title "Jarvis • Ecovacs US" '
+              'default answer ""' + (' with hidden answer' if hidden else '')
+              + '\nreturn text returned of result')
+    result = subprocess.run(["/usr/bin/osascript", "-e", script],
+                            capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise SystemExit("Mac prompt cancelled or unavailable.")
+    return result.stdout.removesuffix("\n")
 
 
 def client_id():
@@ -137,6 +154,48 @@ async def watch_status(auth, devices, path):
         await asyncio.sleep(30)
 
 
+class FloorPlan:
+    # Explicitly select the read operations instead of following another model's profile.
+    capabilities = SimpleNamespace(map=None)
+
+    def __init__(self):
+        self.maps = []
+        self.info = None
+        self.room_count = None
+
+    def notify(self, event):
+        if isinstance(event, CachedMapInfoEvent):
+            self.maps = [m for m in event.maps if m.using]
+        elif isinstance(event, MapInfoEvent) and event.map_id == self.maps[0].id:
+            self.info = event.info
+        elif isinstance(event, RoomsEvent) and event.map_id == self.maps[0].id:
+            self.room_count = len(event.rooms)
+
+
+async def read_map(auth, device, target):
+    plan = FloorPlan()
+    target.unlink(missing_ok=True)
+    await GetCachedMapInfo().execute(auth, device, plan)
+    if len(plan.maps) != 1:
+        print("No unique active map available.", flush=True)
+        return
+    active = plan.maps[0]
+    await GetMapInfoV2(active.id).execute(auth, device, plan)
+    await GetMapSetV2(active.id).execute(auth, device, plan)
+    print("Room count", plan.room_count if plan.room_count is not None else "unknown", flush=True)
+    if plan.info:
+        data = MapData()
+        data.map_info.set(plan.info)
+        svg = data.generate_svg([], [], active.angle)
+        if svg:
+            with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as file:
+                file.write(svg)
+            Path(file.name).replace(target)
+            print("Active floor plan rendered.", flush=True)
+            return
+    print("Map outline unavailable.", flush=True)
+
+
 async def compare_profiles(client):
     # This is a catalog similarity hint only. Never alias hardware based on it.
     try:
@@ -155,14 +214,14 @@ async def compare_profiles(client):
         print(explain_error("catalog lookup", exc))
 
 
-async def discover(status=False, watch=None):
-    country = input("Account country code (e.g. US): ").strip().upper()
+async def discover(status=False, watch=None, mac=False, floor_plan=False):
+    country = "US" if mac else input("Account country code (e.g. US): ").strip().upper()
     if not re.fullmatch("[A-Z]{2}", country):
         raise SystemExit("Enter a two-letter country code.")
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
         config = create_rest_config(session=session, device_id=client_id(), alpha_2_country=country)
-        email = input("Ecovacs email: ").strip()
-        password = getpass("Ecovacs password: ")
+        email = (mac_prompt("Ecovacs account email") if mac else input("Ecovacs email: ")).strip()
+        password = mac_prompt("Ecovacs password", hidden=True) if mac else getpass("Ecovacs password: ")
         auth = Authenticator(config, email, md5(password), use_login2=True, password=password)
         stage = "login"
         try:
@@ -171,11 +230,11 @@ async def discover(status=False, watch=None):
             except DeviceVerificationRequiredError:
                 # The email challenge belongs to this login session.
                 stage = "email request"
-                if input("Request an Ecovacs verification email? [y/N] ").lower() != "y":
+                if not mac and input("Request an Ecovacs verification email? [y/N] ").lower() != "y":
                     raise SystemExit("Verification cancelled.")
                 await auth.request_device_verification_code()
                 stage = "email verification"
-                await auth.verify_device(getpass("Email code: "))
+                await auth.verify_device(mac_prompt("Ecovacs email code", hidden=True) if mac else getpass("Email code: "))
             stage = "device listing"
             client = ApiClient(auth)
             devices = await client.get_devices()
@@ -191,6 +250,14 @@ async def discover(status=False, watch=None):
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", model):
                 model = "unknown"
             print(f"Device class {model} ({support})")
+        if floor_plan:
+            matches = [d for d, _ in rows if d.get("class") == T90S]
+            if len(matches) == 1:
+                try:
+                    async with asyncio.timeout(40):
+                        await read_map(auth, matches[0], Path.home() / ".config/jarvis/ecovacs-map.svg")
+                except Exception as exc:
+                    print(explain_error("map read", exc), flush=True)
         if watch:
             await watch_status(auth, [device for device, _ in rows], watch)
         elif status:
@@ -204,14 +271,16 @@ if __name__ == "__main__":
     mode.add_argument("--watch", action="store_true", help="Publish read-only status for Jarvis until stopped")
     mode.add_argument("--status", action="store_true",
                         help="Read battery, charge and work state for one sxbjy2 vacuum")
+    parser.add_argument("--mac", action="store_true", help="Use local macOS dialogs for a US login and request a verification code if needed")
+    parser.add_argument("--map", action="store_true", help="Read the active map and render a private local SVG")
     args = parser.parse_args()
-    if not sys.stdin.isatty():
+    if not args.mac and not sys.stdin.isatty():
         raise SystemExit("Use an interactive terminal.")
     warnings.simplefilter("error", GetPassWarning)
     logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
     target = Path.home() / ".config/jarvis/ecovacs-status.json" if args.watch else None
     try:
-        asyncio.run(discover(args.status, target))
+        asyncio.run(discover(args.status, target, args.mac, args.map))
     except KeyboardInterrupt:
         print("Stopped.")
     except Exception as exc:
