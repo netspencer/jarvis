@@ -1,10 +1,10 @@
 # Running Jarvis in Blood
 
-The [baseline](https://github.com/netspencer/jarvis/tree/baseline/pre-blood) points to `92b6940`. This experiment keeps the household database, pairing identities and physical device connection in one place. Switching controllers requires no database migration. Both can affect the same home.
+The [baseline](https://github.com/netspencer/jarvis/tree/baseline/pre-blood) points to `92b6940`. This branch runs a standalone Blood controller, display, reminder scheduler and Ecovacs observer. The preview has a separate database and can control the same home.
 
 ## Stack decision
 
-Use Blood 0.0.25 for the native HTTP entry point, the shared state transitions and both browser UIs. Compile the browser package to a single WebAssembly module with no host imports. Keep Three.js for the house, browser APIs for audio and sockets, and the established service for durable writes. The fastest way to evaluate this design is to run the same scenarios on both controllers using a disposable database.
+Blood 0.0.25 compiles the native services and the browser state machines. Both web interfaces share one zero-import WebAssembly module. The device observer and display are separate processes so their work can continue independently of the controller.
 
 | Evidence | What we took from it |
 | --- | --- |
@@ -15,51 +15,66 @@ Use Blood 0.0.25 for the native HTTP entry point, the shared state transitions a
 | [Kit Langton’s announcement on X](https://x.com/kitlangton/status/2135472599459320165), [follow-up](https://x.com/kitlangton/status/2135472601015427407), [Blood’s request for ports](https://x.com/blood_lang/status/2135520165886587268) and [demo](https://x.com/blood_lang/status/2135521645368615173) | These posts helped identify the project and other experiments. They do not establish production readiness or Jarvis performance. We based the decision on the source above and local runs. |
 | [Blood desktop UI](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/ui) | A future Mac app can call the same core events and read the same state. Prototype a native status window first. The current HTML fragments and Three.js renderer are web-specific. |
 
-## How it works
+## What runs
 
-- [Native server](../blood/server/main.blood) serves the controller and forwards allowlisted API routes to `127.0.0.1:8787`. It checks host and request origin, forwards only the controller session cookie, and checks room revision and robot readiness again before forwarding a clean. Rust still authorizes, deduplicates and dispatches the operation. The extra read cannot eliminate changes between check and dispatch.
-- [Blood core](../blood/core) owns pairing views, controls, command bodies, consent, confirmation, SVG paths and markers, history and the display state machine. [Browser exports](../blood/browser/port.blood) provide separate controller and display sessions. [The bridge](../blood/bridge.js) copies JSON events and frames through WASM memory. Neither interface mounts React.
-- [Controller host](../blood/host.js) handles browser I/O, scene projection, hit testing and media. It reuses [Three.js rendering](../web/src/floorScene.ts) and [audio support](../web/src/voice.ts). Status polls every two seconds while visible. Household state and map metadata refresh every 5.5 seconds. Positions depend on Ecovacs observations. The dock is a fallback when the robot reports docked, and replay advances recorded points rather than inferring speed or filling gaps.
-- [Display host](../blood/display.js) runs on the existing display origin with its own pairing, WebSocket and timeout handling. The [Blood display](../blood/core/screen.blood) accepts approved grocery fields, validates presentation IDs, and requests a render acknowledgement. Closing, disconnecting or exhausting the acknowledgement deadline clears the card. The original React entry points remain available.
-- [Rust](../src/server.rs) still owns SQLite, sessions, reminders, command receipts, presentation coordination, assistant providers and device integration. The existing Ecovacs bridge still handles the vendor protocol and private map files. Long upstream calls may delay other work. There is no remote Blood listener, native Mac app, or standalone Blood replacement for the household daemon.
+| Process | Responsibility |
+| --- | --- |
+| `bin/jarvis serve` | The [controller](http://127.0.0.1:8797/) and same-origin HTTP API. Blood validates pairing, session roles, origin and host. It handles the home snapshot, assistant turns, command receipts, groceries, reminders, room requests and model delivery. |
+| `bin/jarvis display` | The [presentation display](http://127.0.0.1:8798/) and separate display-only API. Polling, acknowledgement deadlines, session expiry and local blanking protect the grocery card. This listener does not serve controller routes. |
+| `bin/jarvis scheduler` | Marks due reminders and expires stale display cards, interrupted turns and unclaimed jobs, even with no browser open. |
+| `bin/jarvis watch` | Renews a US account via macOS Keychain, selects exactly one T90S OMNI, reads battery, work state, dock, positions, trace, cached maps and room polygons. It owns the one-pass room command and history archive. Optional when Ecovacs is unconfigured. |
 
-## Build on macOS
+The [Blood server](../blood/server) uses the existing [SQLite schema](../migrations) with [additive tables](../blood/server/schema.sql). [Platform bindings](../blood/server/platform.c) call system SQLite, libcurl, macOS Keychain, CommonCrypto, OpenSSL EVP, liblzma and Zstandard. SQL, permissions, protocol handling and household state transitions live in Blood. [Controller](../blood/host.js) and [display](../blood/display.js) hosts supply browser APIs. [Blood WebAssembly](../blood/browser/port.blood) supplies the application views and interaction state. The controller reuses [Three.js rendering](../web/src/floorScene.ts) and [media handling](../web/src/voice.ts).
 
-Use Xcode command line tools, Rust and Cargo, Node and npm, and Homebrew LLVM and LLD for the wasm32 target. The tested Apple Clang lacked that target. From a checkout of this branch, install the pinned [official toolchain](https://blood-lang.org/install.sh) locally and build.
+The Rust implementation, Python discovery script and React frontend remain for comparison and rollback. The standalone processes have no dependency on those services or on ports 8787 and 8788. The previous [deployment runbook](runbook.md) still describes the baseline.
+
+## Build and run on Apple Silicon
+
+Install Xcode command line tools, Node and npm. The build targets Homebrew under `/opt/homebrew`. Use the pinned [Blood installer](https://blood-lang.org/install.sh) and LLVM with wasm32 support.
 
 ```sh
-brew install llvm lld
+brew install llvm lld xz zstd openssl
 mkdir -p .local
 curl -fsSL https://blood-lang.org/install.sh -o .local/install.sh
 sh .local/install.sh --version 0.0.25 --root "$PWD/.local/toolchain"
 npm ci --prefix web
 ./blood/build.sh
-cargo build
+./blood/preview.sh start
+./blood/preview.sh status
+(cd blood && bin/jarvis pair "Controller")
+(cd blood && bin/jarvis display-code "Presentation display")
 ```
 
-The [build script](../blood/build.sh) checks and tests Blood, builds the native program and WASM, then builds the original web assets and adds the display bundle. Running Vite alone afterwards clears the display bundle. Keep generated binaries, local configuration, household models, telemetry and credentials out of Git.
+Use the two five-minute codes on their respective pages. Never paste codes in an issue or log. `preview.sh` runs this login's loopback services. Use `./blood/preview.sh stop` to unload them. After rebuilding, stop and start to pick up the new executable. The CLI needs the `blood/` working directory for assets and schema files. Use `bin/jarvis devices` and `bin/jarvis revoke ID` locally.
 
-If the existing service already listens on 8787, leave it running. For an isolated development installation with those ports free, start the adapter in its own terminal. The development profile uses simulated providers.
+The default database is `.local/native/house.sqlite`. Set `JARVIS_DB` to an absolute file in a private directory for a different instance. Keep the original household runtime separate. A copied database has independent edits and revocation state. Cookies on the same host can overlap across ports. Use separate browser profiles for independent installations. Never run two observers issuing commands to the same physical device.
+
+## Ecovacs US
+
+The [pinned DeebotUniverse client](https://github.com/DeebotUniverse/client.py/tree/35173e72d9582263c418e878b1796e8225b5d4c5) was the protocol reference for [sign-in](../blood/server/enroll.blood), [portal requests](../blood/server/ecovacs.blood), [geometry](../blood/server/map.blood) and [trace decoding](../blood/server/tracking.blood). The optional setup step downloads one pinned reference file, verifies its checksum and imports the client configuration locally. It does not execute Python. Keep the resulting files private.
 
 ```sh
-mkdir -p .local/demo
-target/debug/jarvis serve --profile dev --data-dir "$PWD/.local/demo" \
-  --db-path "$PWD/.local/demo/jarvis.sqlite" \
-  --control-addr 127.0.0.1:8787 --display-addr 127.0.0.1:8788
+export JARVIS_ECOVACS_DIR="$PWD/.local/ecovacs"
+./blood/configure-ecovacs.sh
+# For a new account or an expired session only
+(cd blood && bin/jarvis enroll)
+(cd blood && bin/jarvis probe)
+./blood/preview.sh stop
+./blood/preview.sh start
 ```
 
-Run the native controller from the Blood directory so it can resolve its public assets.
+Preserve the verified `ecovacs-client-id` when migrating an existing setup. The account entry is `Jarvis Ecovacs` for `US` in Keychain. Watch mode never enters a password or requests an email. Enrollment uses local macOS dialogs. `bin/jarvis forget` removes the shared US Keychain entry and will affect the baseline too. An existing private history file can seed the archive. Supply a matching `ecovacs-<revision>.glb` in the device directory for 3D. An optional `ecovacs-rooms.json` contains a previously verified layout for offline browsing. Floor plans, room names, recordings, tokens and databases must stay out of Git.
 
-```sh
-(cd blood && bin/jarvis)
-```
+The controller polls every two seconds while visible. Radio and cloud delays affect freshness. Historical playback advances points and preserves gaps. When the active map is unknown the saved layout is view-only. Room cleaning requires a current revision, a matching room, fresh observations and an idle or docked robot. The [observer](../blood/server/observer.blood) claims a short-lived job before I/O, fetches the map and work state again, and checks revocation before sending a single one-pass command. An uncertain reply is never retried. Do not interpret a queued request as observed cleaning.
 
-Open [Blood controller](http://127.0.0.1:8797/) or [original controller](http://127.0.0.1:8787/control). The two ports share the existing controller cookie on the same host. Signing out affects both. Use the [pairing procedure](runbook.md) with the database of the service you started if needed. The [Blood display](http://127.0.0.1:8788/assets/jarvis-tv.html) requires the **branch-built display service** with its extra assets. A separately running baseline still serves its [original display](http://127.0.0.1:8788/display). No production launch settings change in this checkout.
+## Optional providers and limitations
 
-## Verification and next migration steps
+The preview script does not configure cloud speech, Anthropic or Home Assistant secrets. The standalone CLI can run with a private environment. Use `JARVIS_PROFILE=live` and the relevant `ANTHROPIC_API_KEY`, `JARVIS_ANTHROPIC_MODEL`, `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` settings for cloud features. An intentional recording goes to ElevenLabs. A request outside the local grammar may send its transcript to Anthropic. Transcripts and replies are stored in SQLite. Audio is processed in memory. Replaying a live voice reply requests synthesis again and may incur provider charges.
 
-Run `cargo test` and `npm --prefix web run test:e2e` after building. Install Chromium with `(cd web && npx playwright install chromium)` when needed. [Blood browser tests](../web/tests/blood.spec.ts) use synthetic geometry, intercepted vacuum commands, fake audio and disposable Jarvis services. They cover the WASM clients and adapter contracts. They do not send physical commands or exercise the native proxy end to end. Check the native listener separately with `curl -fsS http://127.0.0.1:8797/health`. An unauthenticated GET on `/api/vacuum` should return 401.
+The [assistant](../blood/server/assistant.blood) handles one operation per turn. Its local grammar includes “Add milk to groceries”, “List reminders”, “Show groceries” and “Vacuum status”. The browser releases the second phase only for an active turn. Cancellation cannot recall external operations already submitted. The full baseline multi-step conversation loop, remote access, general-purpose discovery and regions outside the US are outside this version. Synchronous provider calls can delay the controller. Home Assistant uses `HA_URL`, `HA_TOKEN`, `HA_SCENE_NAME`, `HA_SCENE_ENTITY` and optionally `HA_VACUUM_ENTITY`. Use HTTPS or loopback. Direct Ecovacs mode takes precedence over a hub vacuum.
 
-For the initial port we also built a separate copy of the native server with only the loopback ports changed. A Chrome session paired through that server with a disposable development adapter, added groceries, issued a typed request, submitted synthetic multipart audio, fetched the MP3 reply and signed out. This was a separate smoke test. The browser suite does not need an active home or a running listener on 8797.
+## Recovery and testing
 
-Next, run both implementations of each read-only projection against the same sanitized snapshots and compare results. Move command validation and persistence behind typed Blood interfaces one operation at a time. Preserve receipt IDs and crash recovery before switching the writer. Never shadow a physical command by issuing it twice. Keep the working controller available until pairing, revocation, offline behavior and replay pass on both implementations.
+From `blood/`, run `bin/jarvis verify` and `bin/jarvis backup /absolute/new-file.sqlite`. An existing destination is refused. Restore offline into a fresh path using `JARVIS_DB=/absolute/new-home.sqlite bin/jarvis restore /absolute/backup.sqlite`. Confirm integrity and pair again before switching over. Restores revoke sessions and discard pending physical actions. Backups contain private household data. The baseline's scheduled backup scripts do not cover this preview.
+
+The normal build runs Blood tests. Run `(cd web && npx playwright test native.spec.ts)` for the [standalone test](../web/tests/native.spec.ts) with isolated listeners and a disposable database. It excludes live provider keys and device configuration. For a differential check against the baseline, run `./blood/build.sh --with-baseline`, `cargo build`, `cargo test` and `npm --prefix web run test:e2e`. Install Chromium with `(cd web && npx playwright install chromium)` if needed. A passing suite does not certify real-world device movement, live provider behavior or first-time sign-in.
