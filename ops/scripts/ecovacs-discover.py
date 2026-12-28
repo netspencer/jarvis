@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.14,<3.15"
-# dependencies = ["deebot-client @ https://github.com/DeebotUniverse/client.py/archive/35173e72d9582263c418e878b1796e8225b5d4c5.tar.gz"]
+# dependencies = ["deebot-client @ https://github.com/DeebotUniverse/client.py/archive/35173e72d9582263c418e878b1796e8225b5d4c5.tar.gz", "keyring==25.6.0; sys_platform == 'darwin'"]
 # ///
 """Run with uv run ops/scripts/ecovacs-discover.py. Use --status for read-only T90S checks."""
 
@@ -38,7 +38,7 @@ from deebot_client.commands.json.pos import GetPos
 from deebot_client.commands.json.map import GetMapTrace
 from deebot_client.rs.util import decompress_base64_data
 from deebot_client.commands.json.clean import CleanAreaV2
-from deebot_client.models import CleanMode
+from deebot_client.models import CleanMode, AccountCredentials
 from deebot_client.events.station import StationEvent
 from deebot_client.exceptions import (
     AuthenticationError, DeviceVerificationRequiredError,
@@ -376,27 +376,67 @@ async def compare_profiles(client):
         print(explain_error("catalog lookup", exc))
 
 
-async def discover(status=False, watch=None, mac=False, floor_plan=False, rooms=False):
+KEYCHAIN_SERVICE = "Jarvis Ecovacs"
+
+
+class SessionAuth(Authenticator):
+    async def _login(self):
+        # The pinned library normally falls back to password login. This instance
+        # only has a renewable account token, so never submit empty credentials.
+        if not self.account_credentials:
+            raise AuthenticationError("Missing saved account")
+        return await self._auth_client.login_with_account(self.account_credentials)
+
+
+async def login(config, country, mac, vault=None, saved_only=False):
+    if vault is not None:
+        saved = vault.get_password(KEYCHAIN_SERVICE, country)
+        if saved:
+            account = AccountCredentials(**json.loads(saved))
+            auth = SessionAuth(config, "", "", account_credentials=account)
+            try:
+                await auth.authenticate()
+                print("Connected using macOS Keychain.", flush=True)
+                return auth
+            except AuthenticationError:
+                if saved_only:
+                    raise
+                print("Saved session expired. Sign in to renew it.", flush=True)
+        if saved_only:
+            raise SystemExit("No saved Ecovacs session.")
+    email = (mac_prompt("Ecovacs account email") if mac else input("Ecovacs email: ")).strip()
+    password = mac_prompt("Ecovacs password", hidden=True) if mac else getpass("Ecovacs password: ")
+    auth = Authenticator(config, email, md5(password), use_login2=True, password=password)
+    try:
+        await auth.authenticate()
+    except DeviceVerificationRequiredError:
+        if not mac and input("Request an Ecovacs verification email? [y/N] ").lower() != "y":
+            raise SystemExit("Verification cancelled.")
+        try:
+            await auth.request_device_verification_code()
+        except Exception as exc:
+            raise SystemExit(explain_error("email request", exc)) from None
+        await auth.verify_device(mac_prompt("Ecovacs email code", hidden=True) if mac else getpass("Email code: "))
+    if vault is not None:
+        account = auth.account_credentials
+        if not account:
+            raise SystemExit("No renewable session returned.")
+        vault.set_password(KEYCHAIN_SERVICE, country, json.dumps({
+            "user_id": account.user_id, "access_token": account.access_token,
+        }))
+        print("Saved Ecovacs session in macOS Keychain.", flush=True)
+    return auth
+
+
+async def discover(status=False, watch=None, mac=False, floor_plan=False, rooms=False, vault=None, saved_only=False):
     country = "US" if mac else input("Account country code (e.g. US): ").strip().upper()
     if not re.fullmatch("[A-Z]{2}", country):
         raise SystemExit("Enter a two-letter country code.")
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
         config = create_rest_config(session=session, device_id=client_id(), alpha_2_country=country)
-        email = (mac_prompt("Ecovacs account email") if mac else input("Ecovacs email: ")).strip()
-        password = mac_prompt("Ecovacs password", hidden=True) if mac else getpass("Ecovacs password: ")
-        auth = Authenticator(config, email, md5(password), use_login2=True, password=password)
         stage = "login"
         try:
-            try:
-                await auth.authenticate()
-            except DeviceVerificationRequiredError:
-                # The email challenge belongs to this login session.
-                stage = "email request"
-                if not mac and input("Request an Ecovacs verification email? [y/N] ").lower() != "y":
-                    raise SystemExit("Verification cancelled.")
-                await auth.request_device_verification_code()
-                stage = "email verification"
-                await auth.verify_device(mac_prompt("Ecovacs email code", hidden=True) if mac else getpass("Email code: "))
+            auth = await login(config, country, mac, vault, saved_only)
             stage = "device listing"
             client = ApiClient(auth)
             devices = await client.get_devices()
@@ -439,7 +479,21 @@ if __name__ == "__main__":
     parser.add_argument("--mac", action="store_true", help="Use local macOS dialogs for a US login and request a verification code if needed")
     parser.add_argument("--map", action="store_true", help="Read the active map and render a private local SVG")
     parser.add_argument("--rooms", action="store_true", help="Enable local room selection and one-pass cleaning with --watch")
+    keychain = parser.add_mutually_exclusive_group()
+    keychain.add_argument("--remember", action="store_true", help="Save and reuse a renewable session in macOS Keychain")
+    keychain.add_argument("--saved-only", action="store_true", help="Use Keychain without a login prompt")
+    keychain.add_argument("--forget", action="store_true", help="Delete the saved US session from Keychain")
     args = parser.parse_args()
+    vault = None
+    if args.remember or args.saved_only or args.forget:
+        if sys.platform != "darwin" or not args.mac:
+            parser.error("Use --mac on macOS for Keychain support")
+        from keyring.backends.macOS import Keyring
+        vault = Keyring()
+        if args.forget:
+            if vault.get_password(KEYCHAIN_SERVICE, "US"):
+                vault.delete_password(KEYCHAIN_SERVICE, "US")
+            sys.exit(0)
     if args.rooms and not args.watch:
         parser.error("--rooms requires --watch")
     if not args.mac and not sys.stdin.isatty():
@@ -448,7 +502,7 @@ if __name__ == "__main__":
     logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
     target = Path.home() / ".config/jarvis/ecovacs-status.json" if args.watch else None
     try:
-        asyncio.run(discover(args.status, target, args.mac, args.map, args.rooms))
+        asyncio.run(discover(args.status, target, args.mac, args.map, args.rooms, vault, args.saved_only))
     except KeyboardInterrupt:
         print("Stopped.")
     except Exception as exc:

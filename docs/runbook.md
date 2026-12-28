@@ -82,7 +82,7 @@ Jarvis runs as **one native Rust binary** (`~/.local/bin/jarvis`) on the always-
 
 ### Cleaning
 
-Jarvis runs without Home Assistant. The Cleaning panel supports either a direct T90S connection or a controllable Home Assistant vacuum. For direct readings set `JARVIS_ECOVACS_STATUS_FILE` to the absolute path of `~/.config/jarvis/ecovacs-status.json` before starting Jarvis. This takes precedence over Home Assistant vacuum control. Run `uv run ops/scripts/ecovacs-discover.py --mac --map --watch` on a US account for local Mac login prompts. The process keeps the session in memory, reads status every 30 seconds and saves a private snapshot. Readings expire after 90 seconds. The optional map is a snapshot at login, remains on disk alongside status, and is available at `GET /api/vacuum/map` only to paired controllers. Stop the watcher with Ctrl-C when running interactively.
+Jarvis runs without Home Assistant. The Cleaning panel supports either a direct T90S connection or a controllable Home Assistant vacuum. For direct readings set `JARVIS_ECOVACS_STATUS_FILE` to the absolute path of `~/.config/jarvis/ecovacs-status.json` before starting Jarvis. This takes precedence over Home Assistant vacuum control. Run `uv run ops/scripts/ecovacs-discover.py --mac --map --watch` on a US account for local Mac login prompts. The process keeps the session in memory and saves private snapshots. With room tracking enabled, the reader requests updates roughly every 6 seconds during cleaning, pauses and returns, and every 30 seconds when docked. Each interval begins after the previous request finishes. Readings expire after 90 seconds. The optional map is a snapshot at login, remains on disk alongside status, and is available at `GET /api/vacuum/map` only to paired controllers. Stop the watcher with Ctrl-C when running interactively.
 
 To enable **one-room cleaning** add `--rooms` to the watcher command. This is opt-in, including in dev. Pair a controller, tap the floor plan or its room list, verify the name and press the named Clean button. Blank names appear as Room followed by the Ecovacs ID. The reader requires a private configuration directory and exactly one matching T90S. It exposes a local Unix socket in that directory. No cleaning action runs at sign-in or on room selection.
 
@@ -95,6 +95,18 @@ The controller refreshes status every 15 seconds. Only a hub that reports batter
 - Paired controllers can read `GET /api/vacuum` and use `POST /api/commands`. Use the same request ID only for retries of the same action from the same controller. The Mac display receives no vacuum data.
 - For example, a dock request has the body `{"operation":"vacuum.command","request_id":"unique-id","args":{"action":"dock"}}`. Allowed actions are `start`, `pause` and `dock`. Never include account details or entity IDs.
 - Try “Vacuum status” first. “Start the vacuum”, “Pause the vacuum” and “Dock the vacuum” operate the actual device when configured, including in the dev profile.
+
+The room map distinguishes the last accepted target from the location calculated from the latest robot coordinates. Replay steps through measured points in order, preserving gaps in the route. It does not reconstruct actual travel time. Only a trace matching the loaded map revision is shown. The route and dock coordinates stay out of the agent tool response.
+
+### Save a US session on macOS
+
+Run `uv run ops/scripts/ecovacs-discover.py --mac --remember` to store the renewable account token and user ID under **Jarvis Ecovacs** in macOS Keychain. No password or one-time code is saved. The session grants account access. Keep it private. To start with saved credentials only, use the following command.
+
+```bash
+uv run ops/scripts/ecovacs-discover.py --mac --saved-only --watch --map --rooms
+```
+
+If the session expires, rerun with `--remember` to renew it. To remove the local Keychain entry, stop the reader and use `uv run ops/scripts/ecovacs-discover.py --mac --forget`. This does not revoke a server-side token or stop processes that already loaded it.
 
 ### Ecovacs discovery
 

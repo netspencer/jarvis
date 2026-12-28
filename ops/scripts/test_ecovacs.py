@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.14,<3.15"
-# dependencies = ["deebot-client @ https://github.com/DeebotUniverse/client.py/archive/35173e72d9582263c418e878b1796e8225b5d4c5.tar.gz"]
+# dependencies = ["deebot-client @ https://github.com/DeebotUniverse/client.py/archive/35173e72d9582263c418e878b1796e8225b5d4c5.tar.gz", "keyring==25.6.0; sys_platform == 'darwin'"]
 # ///
 """Run with uv run ops/scripts/test_ecovacs.py."""
 import io
@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 script = runpy.run_path(str(Path(__file__).with_name("ecovacs-discover.py")))
 
@@ -116,6 +116,25 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(snapshot.pop("observed_at"), 0)
                 self.assertEqual(snapshot, dict(battery=level, state="docked", station="drying_mop"))
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    async def test_keychain_reuses_account_token_without_password(self):
+        login = script["login"]
+        vault = Mock()
+        vault.get_password.return_value = None
+        auth = Mock(authenticate=AsyncMock(), account_credentials=script["AccountCredentials"](
+            access_token="session", user_id="account"
+        ))
+        cached = Mock(authenticate=AsyncMock())
+        prompt = Mock(side_effect=["user@example.com", "private-password"])
+        with patch.dict(login.__globals__, mac_prompt=prompt, Authenticator=Mock(return_value=auth),
+                        SessionAuth=Mock(return_value=cached)), redirect_stdout(io.StringIO()):
+            await login(None, "US", True, vault)
+            saved = vault.set_password.call_args.args[2]
+            self.assertEqual(json.loads(saved), {"access_token":"session","user_id":"account"})
+            vault.get_password.return_value = saved
+            self.assertIs(await login(None, "US", True, vault, True), cached)
+            self.assertEqual(prompt.call_count, 2)
+            cached.authenticate.assert_awaited_once()
 
     def test_error_redaction(self):
         exc = script["AuthenticationError"](
