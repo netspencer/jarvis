@@ -39,12 +39,8 @@ The separate bundles keep Apple's permission prompts and app identities away fro
 Build the controller with `./blood/build.sh`. Check AppKit button dispatch with a synthetic selection and build Catalyst without granting entitlements.
 
 ```sh
-"blood/bin/Jarvis Calendar.app/Contents/MacOS/Calendar" smoke
-xcodebuild -project apple/JarvisHome.xcodeproj -scheme JarvisHome \
-  -destination 'platform=macOS,variant=Mac Catalyst,arch=arm64' CODE_SIGNING_ALLOWED=NO \
-  -derivedDataPath .local/BloodHome build
-test -x ".local/BloodHome/Build/Products/Debug-maccatalyst/Jarvis Home.app/Contents/MacOS/Jarvis Home"
+./apple/check.sh
 npm --prefix web run test:e2e
 ```
 
-The publisher fixture uses the temporary household on port 19891. No Apple account, home, or real calendar is involved.
+The Apple check verifies both executable payloads and their linked frameworks, rejects Swift runtime dependencies and exercises a synthetic AppKit selection. It needs a Mac desktop session. The publisher fixture uses the temporary household on port 19891. No Apple account, home, or real calendar is involved.
