@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <pthread.h>
 
 static _Thread_local sqlite3 *db;
 static _Thread_local int failed;
@@ -36,6 +37,45 @@ static int save(const void *p, size_t n) {
     return 1;
 }
 uint64_t jv_size(void) { return length; }
+
+// Bounded, process-only byte cache. Expiry or eviction always gives a miss.
+// Unlike a SQL column this never enters the household database or its backups.
+typedef struct { char key[64]; char *data; size_t n; time_t expires; } Slot;
+static Slot slots[16];
+static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static void clear_slot(Slot *slot) {
+    if (slot->data) {
+        memset_s(slot->data,slot->n,0,slot->n);
+        free(slot->data);
+    }
+    *slot=(Slot){0};
+}
+void jv_cache(const char *key,size_t k,const char *data,size_t n,uint32_t ttl) {
+    reset();
+    if (k!=64 || n>131072) return;
+    pthread_mutex_lock(&cache_lock);
+    time_t now=time(NULL);
+    Slot *target=&slots[0];
+    for (size_t i=0;i<sizeof(slots)/sizeof(slots[0]);i++) {
+        Slot *s=&slots[i];
+        if (s->data && s->expires<=now) clear_slot(s);
+        if (s->data && !memcmp(key,s->key,k)) { target=s; break; }
+        if (s->expires<target->expires) target=s;
+    }
+    if (!ttl) {
+        if (target->data && !memcmp(key,target->key,k)) save(target->data,target->n);
+    } else {
+        clear_slot(target);
+        if (n && (target->data=malloc(n))) {
+            memcpy(target->key,key,k);
+            memcpy(target->data,data,n);
+            target->n=n;
+            target->expires=now+ttl;
+            save("1",1);
+        }
+    }
+    pthread_mutex_unlock(&cache_lock);
+}
 void jv_take(void *dest, size_t n) {
     if (length && n==length) memcpy(dest,output,length);
     reset();

@@ -29,9 +29,10 @@ priv fn turn_route(path: str, post: bool) -> bool {
 priv fn allowed(path: str, post: bool) -> bool {
     if turn_route(path,post) { return true }
     if post {
+        if path=="/api/connections/link" || path=="/api/connections/remove" { return true }
         return path == "/api/auth/pair" || path == "/api/auth/logout" || path == "/api/commands" || path == "/api/turns"
     }
-    path == "/api/auth/status" || path == "/api/snapshot" || path == "/api/vacuum" ||
+    path == "/api/connections" || path == "/api/auth/status" || path == "/api/snapshot" || path == "/api/vacuum" ||
         path == "/api/vacuum/history" || path == "/api/vacuum/rooms" || is_model(path)
 }
 
@@ -120,6 +121,9 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
         return agent_api(req,path)
     }
     if !post && req.method()!=.Get { return http.Response.empty(405) }
+    if post && !tv && !forwarded && (path=="/api/source/claim" || path=="/api/source/publish") {
+        return source_api(req,path)
+    }
     if (post || req.header("origin").is_some()) && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }
     if !post {
         if path=="/health" { return http.Response.text(200,"jarvis-blood") }
@@ -155,6 +159,8 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
     if !post && path==(if tv {"/api/display/auth/status"} else {"/api/auth/status"}) { return authorize_status(id,tv) }
     if id.is_empty() { return http.Response.empty(401) }
     if tv && post { return display_api(id,path,data) }
+    if path=="/api/connections" { return connection_status(id) }
+    if path.starts_with("/api/connections/") { return change_connection(id,path,core.text(data,"kind")) }
     if path=="/api/auth/logout" {
         if !revoke(id) { return http.Response.empty(503) }
         return json(200,"{}").with_header("Set-Cookie","$cookie_name=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")

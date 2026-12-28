@@ -1,0 +1,108 @@
+namespace server
+
+// A browser grants one local producer permission to replace a single feed.
+// The five-minute pairing code is invalidated atomically on first use.
+priv fn change_connection(id:str,path:str,kind:str) -> http.Response needs {System} {
+    if kind!="calendar" && kind!="home" { return http.Response.empty(400) }
+    if !begin() { return http.Response.empty(503) }
+    let _=sql("DELETE FROM blood_sources WHERE expires<=unixepoch()",[])
+    if path=="/api/connections/remove" {
+        let key=sql("DELETE FROM blood_sources WHERE device=? AND kind=? RETURNING digest",[id.clone(),kind.clone()])
+        if !commit() { return http.Response.empty(503) }
+        if !key.is_empty() { System.cache(key,"",1) }
+        return json(200,"{}")
+    }
+    let code=secret()
+    if code.len()!=64 { return http.Response.empty(503) }
+    let saved=sql("INSERT INTO blood_sources(device,kind,digest,expires) SELECT id,?,?,unixepoch()+300 FROM devices WHERE id=? AND revoked_at IS NULL ON CONFLICT(device,kind) DO NOTHING RETURNING kind",[kind.clone(),sha(code),id.clone()])
+    if !commit() { return http.Response.empty(503) }
+    if saved!=kind { return http.Response.empty(409) }
+    json(200,"{\"kind\":\"$kind\",\"code\":\"$code\"}")
+}
+
+priv fn source_status(id:str,kind:str) -> str needs {System} {
+    let row=parse(sql("SELECT json_object('key',digest,'linked',linked,'seen',seen) FROM blood_sources WHERE device=? AND kind=? AND expires>unixepoch()",[id.clone(),kind.clone()]))
+    if !row.is_object() { return "null" }
+    if core.num(row,"linked")==0 { return r#"{"pending":true}"# }
+    System.cache(core.text(row,"key"),"",0)
+    let data=result()
+    let seen=core.num(row,"seen")
+    let age=if kind=="home" { 45u64 } else { 600u64 }
+    let fresh=seen<=System.now() && System.now()<seen+age && !data.is_empty()
+    "{\"seen\":$seen,\"fresh\":$fresh,\"data\":${if fresh {data} else {"null"}}}"
+}
+
+priv fn connection_status(id:str) -> http.Response needs {System} {
+    let agenda=source_status(id,"calendar")
+    let home=source_status(id,"home")
+    json(200,"{\"calendar\":$agenda,\"home\":$home}")
+}
+
+// Rebuild from an allowlist. Never relay arbitrary provider JSON or media.
+priv fn observation(kind:str,data:std.json.Value) -> str {
+    let rows=core.field(data,"items")
+    if !rows.is_array() || rows.len()>250 { return "" }
+    let out="["
+    for i in 0..rows.len() {
+        let r=rows.at(i) ?? .Null
+        let name=core.text(r,"name")
+        if name.trim().is_empty() || name.len()>1024 { return "" }
+        if i>0 { out.push(",") }
+        if kind=="home" {
+            let service=core.text(r,"service")
+            let state=core.text(r,"state")
+            if service=="lock" {
+                if state!="locked" && state!="unlocked" && state!="jammed" && state!="unknown" { return "" }
+            } else if service!="doorbell" || (state!="reachable" && state!="unknown") { return "" }
+            let ring=if service=="doorbell" { core.num(r,"ring") } else { 0 }
+            out.push("{\"name\":${quote(name)},\"room\":${quote(core.text(r,"room"))},\"service\":\"$service\",\"state\":\"$state\",\"ring\":$ring}")
+        } else {
+            let start=core.num(r,"start")
+            let end=core.num(r,"end")
+            let day=core.text(r,"day")
+            let source=core.text(r,"source")
+            let uid=core.text(r,"uid")
+            if start==0 || end<start || day.is_empty() || uid.is_empty() || source.is_empty() { return "" }
+            out.push("{\"name\":${quote(name)},\"day\":${quote(day)},\"time\":${quote(core.text(r,"time"))},\"allDay\":${core.flag(r,"allDay")},\"calendar\":${quote(core.text(r,"calendar"))},\"start\":$start,\"end\":$end,\"source\":${quote(source)},\"uid\":${quote(uid)},\"instance\":${core.num(r,"instance")}}")
+        }
+    }
+    out.push("]")
+    "{\"items\":$out,\"zone\":${quote(core.text(data,"zone"))},\"partial\":${core.flag(data,"partial")}}"
+}
+
+priv fn source_api(req:http.Request,path:str) -> http.Response needs {System,std.sys.Env} {
+    if req.header("origin").is_some() || req.header("cookie").is_some() || req.header("sec-fetch-site").is_some() { return http.Response.empty(403) }
+    let auth=req.header("authorization") ?? ""
+    if !auth.starts_with("Bearer ") || auth.len()!=71 { return http.Response.empty(401) }
+    if (req.header("content-type") ?? "")!="application/json" || req.body_bytes().len()>131072 { return http.Response.empty(400) }
+    let data=std.json.Value.parse_bytes(req.body_bytes()) ?? .Null
+    let kind=core.text(data,"kind")
+    if kind!="calendar" && kind!="home" { return http.Response.empty(400) }
+    if System.open(database())!=1 { return http.Response.empty(503) }
+    defer System.close()
+    let key=sha(auth[7..auth.len()].clone())
+    if path=="/api/source/claim" {
+        let token=secret()
+        if token.len()!=64 { return http.Response.empty(503) }
+        if sql("UPDATE blood_sources SET linked=1,digest=?,expires=unixepoch()+86400 WHERE kind=? AND digest=? AND linked=0 AND expires>unixepoch() RETURNING kind",[sha(token),kind.clone(),key.clone()])!=kind { return http.Response.empty(401) }
+        return json(200,"{\"token\":\"$token\"}")
+    }
+    if sql("SELECT kind FROM blood_sources WHERE digest=? AND linked=1 AND expires>unixepoch()",[key.clone()])!=kind { return http.Response.empty(401) }
+    let seen=core.num(data,"observed")
+    if seen>System.now() || seen+30<System.now() { return http.Response.empty(400) }
+    let body=observation(kind,data)
+    if body.is_empty() || body.len()>131072 { return http.Response.empty(400) }
+    if !begin() { return http.Response.empty(503) }
+    if sql("UPDATE blood_sources SET seen=?1,expires=unixepoch()+86400 WHERE digest=?2 AND expires>unixepoch() AND (seen IS NULL OR seen<=CAST(?1 AS INTEGER)) RETURNING kind",["$seen",key.clone()])!=kind { return http.Response.empty(409) }
+    System.cache(key,body,if kind=="home" {45} else {600})
+    if result()!="1" || !commit() { return http.Response.empty(503) }
+    json(200,"{}")
+}
+
+test "sources keep only known fields and lock states" {
+    let data=parse(r#"{"items":[{"name":"Side","service":"lock","state":"jammed","secret":"private"}]}"#)
+    let body=observation("home",data)
+    assert body.contains("jammed") && !body.contains("private")
+    assert observation("calendar",data).is_empty()
+    assert observation("home",parse(r#"{"items":[{"name":"Side","service":"lock","state":"closed"}]}"#)).is_empty()
+}

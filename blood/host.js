@@ -111,7 +111,7 @@ async function transport(path, body, form, turn) {
   pending.add(key)
   let data
   try {
-    const response = await fetch(path, {cache:'no-store',signal:AbortSignal.timeout(55000),
+    const response = await fetch(path, {cache:'no-store',signal:AbortSignal.timeout(path==='/api/connections'?5000:55000),
       ...(body ? {method:'POST',headers:body instanceof FormData ? {} : {'Content-Type':'application/json'},body} : {})})
     if (version!==session) return
     if (response.status===401 && path!=='/api/auth/pair') {send('revoked');return}
@@ -216,6 +216,12 @@ document.addEventListener('click',event=>{
   const b=event.target.closest('button[data-act]')
   if (!b || b.disabled) return
   const {act,value}=b.dataset
+  if (act==='copy-code') {
+    const code=b.parentElement.querySelector('input')
+    code.select()
+    navigator.clipboard.writeText(code.value).then(()=>b.textContent='Copied',()=>b.textContent='Copy manually')
+    return
+  }
   if (act==='zoom') scene?.zoom(Number(value))
   else if (act==='reset') scene?.reset()
   else send(act,value)

@@ -50,5 +50,14 @@ svg text{text-anchor:middle;font:600 7px system-ui;fill:#213e36}
 .rooms button{padding:10px 5px;overflow-wrap:anywhere}
 #notice:not(:empty){position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:var(--pine);border-radius:20px;padding:10px 18px;color:white;max-width:95%;font-size:.9rem}
 #answer,.row div{overflow-wrap:anywhere;max-width:100%}
+.connections{grid-column:1/-1;overflow-wrap:anywhere}
+.connections a{color:var(--pine);font-size:.87rem;text-underline-offset:3px}
+#feeds,.links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:18px}
+.connections section{padding:16px 0;border-top:1px solid var(--line)}
+.connections button{margin-top:6px}
+.connections small{display:block;margin:8px 0}
+.connections .entry{display:grid;grid-template-columns:32% 1fr;gap:10px;padding:10px;background:#f4f5ef;border-radius:10px;margin:4px 0;font-size:.91rem}
+.entry span{color:var(--pine);font-weight:600;font-variant-numeric:tabular-nums}
+.entry p{margin:2px 0 0}
 @media(max-width:900px){main{display:block;max-width:750px;padding:0 12px 75px}article{margin-top:12px;padding:16px}}
 @media(max-width:530px){h1{font-size:25px}#stage{height:clamp(360px,49vh,490px)}nav{gap:4px}nav button{padding:6px 8px}.rooms{grid-template-columns:repeat(2,minmax(0,1fr))}.player input{flex-basis:100%}header{gap:9px}header small{font-size:.6rem}}

@@ -24,6 +24,7 @@ pub fn shell(a: App, scene_name: str) -> str {
     page.push("<article><h2>Home</h2><div id='display'></div>")
     if !scene_name.is_empty() { page.push(button("scene",scene_name,scene_name,"",true)) }
     page.push("</article>")
+    page.push(connections_panel())
     page
 }
 

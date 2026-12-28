@@ -122,10 +122,15 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
         f.html.insert("notice","")
         f.html.insert("root",if ok { shell(a,text(e.data,"home_scene_name")) } else { pair_view() })
         if ok { refresh(a,mut f)
+            f.reads.push("/api/connections")
             voice_view(a,mut f) }
         return
     }
     if e.kind == "fail" {
+        if e.value=="/api/connections" {
+            f.html.insert("feeds","<p>Offline. Agenda unavailable and home state unknown.</p>")
+            return
+        }
         if e.value == "/api/turns" && text(e.data,"turn") != a.turn { return }
         if e.value == "/api/vacuum" { readings(mut a,e,mut f)
             header(a,mut f)
@@ -143,7 +148,7 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
             f.body = e.data.encode() }
         return
     }
-    if voice_event(mut a,e,mut f) { return }
+    if connections_event(mut a,e,mut f) || voice_event(mut a,e,mut f) { return }
     match e.kind {
         "logout" => {
             f.post = "/api/auth/logout"
@@ -156,6 +161,7 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
         }
         "sync" => {
             f.reads.push("/api/snapshot")
+            f.reads.push("/api/connections")
             if a.vacuum && !a.hub { f.reads.push("/api/vacuum/rooms") }
             return
         }

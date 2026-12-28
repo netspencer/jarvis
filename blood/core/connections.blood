@@ -1,0 +1,109 @@
+namespace core
+
+priv fn external(url:str,label:str) -> str {
+    "<a href='${esc(url)}' target='_blank' rel='noopener noreferrer' referrerpolicy='no-referrer'>${esc(label)} ↗</a>"
+}
+
+pub fn connections_panel() -> str {
+    let panel="<article class='connections' id='connections'><small>PRIVATE · THIS BROWSER</small><h2>Home connections</h2><div id='feeds'></div><div class='links'>"
+    panel.push("<section><strong>Nanit</strong><p>View cameras in Nanit. Video and audio stay there.</p>${external("https://my.nanit.com/","Open Nanit")}</section>")
+    panel.push("<section><strong>Skylight</strong><p>When powered on, sync the same Google calendars. Check where new events are saved.</p>${external("https://skylight.zendesk.com/hc/en-us/articles/19197773155995-Skylight-Calendar-Two-Way-Sync-with-Google-Calendar","Google sync guide")}</section>")
+    panel.push("<section><strong>Mitsubishi</strong><p>Check the controller and Wi-Fi adapter models before choosing an app. No zones connected.</p>${external("https://www.mitsubishicomfort.com/products/c-series/comfort-app","Check compatibility")}</section></div></article>")
+    panel
+}
+
+priv fn agenda(data:std.json.Value) -> str {
+    let items=field(data,"items")
+    let html="<p>Today and tomorrow · ${esc(text(data,"zone"))}</p>"
+    if items.len()==0 { html.push("<p>No events scheduled.</p>") }
+    let previous=""
+    for i in 0..items.len() {
+        let event=items.at(i) ?? .Null
+        let day=text(event,"day")
+        if day!=previous {
+            previous=day.clone()
+            html.push("<small>${esc(day)}</small>")
+        }
+        let time=if flag(event,"allDay") {"All day"} else {esc(text(event,"time"))}
+        html.push("<div class='entry'><span>$time</span><div>${esc(text(event,"name"))}<p>${esc(text(event,"calendar"))}</p></div></div>")
+    }
+    if flag(data,"partial") { html.push("<p>Some events are omitted. Check Calendar for the full schedule.</p>") }
+    html
+}
+
+priv fn accessories(data:std.json.Value) -> str {
+    let items=field(data,"items")
+    if items.len()==0 { return "<p>No supported locks or doorbells found in this home.</p>" }
+    let html=""
+    for i in 0..items.len() {
+        let item=items.at(i) ?? .Null
+        let ring=num(item,"ring")
+        let label=match text(item,"state") {
+            "locked" => "Locked"
+            "unlocked" => "Unlocked"
+            "jammed" => "Jammed"
+            "reachable" => "Reachable"
+            _ => "Unknown"
+        }
+        html.push("<div class='entry'><span>$label</span><div>${esc(text(item,"name"))}<p>${esc(text(item,"room"))} · ${esc(text(item,"service"))}</p>")
+        if ring>0 { html.push("<p>Last ring <time data-date='$ring'></time></p>") }
+        html.push("</div></div>")
+    }
+    html
+}
+
+priv fn feed(a:App,kind:str,source:std.json.Value) -> str {
+    let calendar=kind=="calendar"
+    let title=if calendar {"Agenda"} else {"Apple Home"}
+    let app=if calendar {"Jarvis Calendar"} else {"Jarvis Home"}
+    let html="<section><strong>$title</strong>"
+    if !source.is_object() {
+        if calendar {
+            html.push("<p>Sync Google with Calendar on the home Mac. Select which calendars to share in Jarvis Calendar.</p>")
+        } else {
+            html.push("<p>Read lock states and doorbell activity through your existing home. Requires the signed Jarvis Home app on the Mac.</p>")
+        }
+        html.push(button("link_source",kind,if calendar {"Connect calendars"} else {"Connect Apple Home"},"",a.link_code.is_empty()))
+    } else if flag(source,"pending") {
+        if a.link_kind==kind && !a.link_code.is_empty() {
+            html.push("<p>Paste this one-time code into $app on the home Mac within five minutes.</p><div class='row'><input readonly aria-label='$title code' value='${esc(a.link_code)}'><button data-act='copy-code'>Copy</button></div>")
+        } else { html.push("<p>Waiting for $app. Cancel to get a new code.</p>") }
+        html.push(button("remove_source",kind,"Cancel pairing","",true))
+    } else {
+        let seen=num(source,"seen")
+        if flag(source,"fresh") {
+            let data=field(source,"data")
+            html.push(if calendar {agenda(data)} else {accessories(data)})
+        } else {
+            html.push(if calendar {"<p>Agenda unavailable. Check Jarvis Calendar on the Mac.</p>"} else {"<p>Current state unknown. Check Jarvis Home on the Mac.</p>"})
+        }
+        if seen>0 { html.push("<p>Last received <time data-date='$seen'></time></p>") }
+        html.push(button("remove_source",kind,"Disconnect $title","",true))
+    }
+    html.push("</section>")
+    html
+}
+
+pub fn connections_event(mut a:App,e:Event,mut f:Frame) -> bool {
+    match e.kind {
+        "link_source" | "remove_source" => {
+            if e.value!="home" && e.value!="calendar" { return true }
+            f.post=if e.kind=="link_source" {"/api/connections/link"} else {"/api/connections/remove"}
+            f.body="{\"kind\":\"${e.value}\"}"
+        }
+        "/api/connections/link" | "/api/connections/remove" => {
+            a.link_code=text(e.data,"code")
+            a.link_kind=text(e.data,"kind")
+            f.reads.push("/api/connections")
+        }
+        "/api/connections" => {
+            if !flag(field(e.data,a.link_kind),"pending") { a.link_code=""
+                a.link_kind="" }
+            let html=feed(a,"calendar",field(e.data,"calendar"))
+            html.push(feed(a,"home",field(e.data,"home")))
+            f.html.insert("feeds",move html)
+        }
+        _ => return false
+    }
+    true
+}

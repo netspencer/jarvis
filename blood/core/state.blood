@@ -28,6 +28,8 @@ pub struct Frame {
 }
 
 pub struct App {
+    pub link_code: str = ""
+    pub link_kind: str = ""
     pub paired: bool = false
     pub vacuum: bool = false
     pub hub: bool = false

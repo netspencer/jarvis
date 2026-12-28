@@ -13,6 +13,7 @@ priv shareable extern service System {
     fn token() = "jv_token"
     fn uuid() = "jv_uuid"
     fn now() -> u64 = "jv_now"
+    fn cache(key:[u8],data:[u8],ttl:u32) = "jv_cache"
     fn legacy_md5(s:[u8]) = "jv_md5"
     fn escape(s:[u8]) = "jv_escape"
     fn account() -> i32 = "jv_account"
