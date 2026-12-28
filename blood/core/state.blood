@@ -6,16 +6,21 @@ pub struct Event {
     pub value: str = ""
     pub data: std.json.Value = .Null
     pub now: u64 = 0
+    pub http_status: u64 = 0
+    pub request: Request = Request {}
     pub uuid: str = ""
 }
 
 @derive(std.Json)
 pub struct Frame {
+    pub requests: Vec<Request> = []
+    pub reset_form: str = ""
     pub html: Map<str,str> = Map.new()
     pub reads: Vec<str> = []
     pub post: str = ""
     pub body: str = ""
     pub scene: str = ""
+    pub plan: Plan = Plan {}
     pub bounds: str = ""
     pub mode: str = ""
     pub playing: bool = false

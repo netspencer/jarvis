@@ -10,8 +10,8 @@ export async function openSession(url, entry) {
     new Uint8Array(wasm.memory.buffer, Number(input & 0xffffffffn), bytes.length).set(bytes)
   }
   const read = out => new Uint8Array(wasm.memory.buffer, Number(out & 0xffffffffn), Number(out >> 32n))
-  function dispatch(kind, value = '', data = {}) {
-    write(enc.encode(JSON.stringify({kind, value, data, uuid: crypto.randomUUID(), now: Math.floor(Date.now()/1000)})))
+  function dispatch(kind, value = '', data = {}, request, http_status = 0) {
+    write(enc.encode(JSON.stringify({kind, value, data, request, http_status, uuid: crypto.randomUUID(), now: Math.floor(Date.now()/1000)})))
     return JSON.parse(dec.decode(read(wasm.jarvis_dispatch(handle))))
   }
   function wav(samples, rate) {

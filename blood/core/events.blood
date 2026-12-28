@@ -138,7 +138,7 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
             return
         }
         let turn=e.value == "/api/turns" || e.value.ends_with("/continue")
-        if turn && text(e.data,"turn") != a.turn { return }
+        if turn && e.request.turn != a.turn { return }
         if e.value.ends_with("/stop") { return }
         if e.value == "/api/vacuum" { readings(mut a,e,mut f)
             header(a,mut f)

@@ -2,15 +2,15 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-// Model coordinates are metres. The Ecovacs plan uses 50 mm cells in X/Z.
-const cell = 0.05;
+interface Fit { width: number; height: number; azimuth: number }
+interface Plan { cell: number; x: number; z: number; extent: number; wide: Fit; tall: Fit }
 export interface Projection {
   floor: string;
   upright: string;
 }
 
 export async function createFloorScene(canvas: HTMLCanvasElement, buffer: ArrayBuffer,
-  viewBox: string, project: (value: Projection) => void, signal: AbortSignal) {
+  plan: Plan, project: (value: Projection) => void, signal: AbortSignal) {
   const host = canvas.parentElement!;
   const manager = new THREE.LoadingManager();
   manager.setURLModifier(url => {
@@ -46,9 +46,8 @@ export async function createFloorScene(canvas: HTMLCanvasElement, buffer: ArrayB
   }
   if (signal.aborted) { release(); return; }
 
-  const [x, z, w, d] = viewBox.split(/\s+/).map(v => Number(v) * cell);
-  const center = new THREE.Vector3(x+w/2, 0.52, z+d/2);
-  const extent = Math.hypot(w,d);
+  const {cell,x,z,extent} = plan;
+  const center = new THREE.Vector3(x, 0.52, z);
   const camera = new THREE.OrthographicCamera(-1,1,1,-1,0.01,extent * 6);
   const sun = new THREE.DirectionalLight(0xfff5df, 1.14);
   sun.target.position.copy(center);
@@ -107,13 +106,11 @@ export async function createFloorScene(canvas: HTMLCanvasElement, buffer: ArrayB
     height = host.clientHeight;
     if (!width || !height) return;
     renderer.setSize(width,height,false);
-    const sideways = (width > height) === (d > w);
-    const spanX = sideways ? d : w, spanY = sideways ? w : d;
-    const half = Math.max((spanY*.86 + spanX*.23 + 2)/height,
-      (spanX + spanY*.23 + .7)/width) * height/2;
+    const fit = width > height ? plan.wide : plan.tall;
+    const half = Math.max(fit.height/height,fit.width/width)*height/2;
     Object.assign(camera,{left:-half*width/height,right:half*width/height,top:half,bottom:-half,zoom:1});
     controls.target.copy(center);
-    camera.position.setFromSphericalCoords(extent*2,.62,sideways ? 1.8 : .21).add(center);
+    camera.position.setFromSphericalCoords(extent*2,.62,fit.azimuth).add(center);
     camera.updateProjectionMatrix();
     controls.update();
     redraw();

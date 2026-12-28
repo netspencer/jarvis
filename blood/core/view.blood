@@ -156,8 +156,7 @@ pub fn floor(a: App, mut f: Frame) {
     }
     f.html.insert("zones",move zones)
     f.html.insert("labels",move labels)
-    f.bounds = text(a.layout,"viewBox")
-    if flag(a.layout,"has_model") { f.scene = rev.clone() }
+    frame_plan(mut f,text(a.layout,"viewBox"),if flag(a.layout,"has_model") {rev.clone()} else {""})
     let space = !a.flat && !f.scene.is_empty()
     f.mode = if space { "space" } else { "plan" }
     let tabs = "<nav>"

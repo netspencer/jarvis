@@ -1,0 +1,85 @@
+namespace core
+
+// A browser echoes request metadata with the response. A session reset
+// invalidates all in-flight requests. Hiding or unlinking invalidates feeds
+// independently so a slow response cannot put private data back on screen.
+@derive(std.Json)
+pub struct Request {
+    pub path:str=""
+    pub session:u64=0
+    pub feed:u64=0
+    pub timeout:u64=55000
+    pub form:str=""
+    pub turn:str=""
+}
+
+pub struct Client {
+    pub app:App=App {}
+    pub session:u64=0
+    pub feed:u64=1
+    pub hidden:bool=false
+}
+
+priv fn enqueue(c:Client,mut f:Frame,path:str,form:str) {
+    let feed=path=="/api/connections"
+    if c.hidden && feed { return }
+    f.requests.push(Request {
+        path:path.clone(),session:c.session,feed:if feed { c.feed } else {0},
+        timeout:if feed {5000} else {55000},form:form.clone(),turn:f.turn.clone()
+    })
+}
+
+pub fn client_update(mut c:Client,move e:Event) -> Frame {
+    let reset=""
+    let idle=Frame {playing:c.app.playing}
+    if e.kind=="hidden" {
+        c.hidden=true
+        c.feed+=1
+        idle.html.insert("feeds","")
+        return idle
+    }
+    if e.kind=="visible" {
+        c.hidden=false
+        e.kind="sync"
+    }
+    if e.kind=="http" {
+        let r=e.request
+        if r.session!=c.session || (r.feed!=0 && r.feed!=c.feed) { return idle }
+        if e.http_status==401 && r.path!="/api/auth/pair" {
+            e.kind="revoked"
+        } else if r.path.ends_with("/stop") { return idle }
+        else if e.http_status<200 || e.http_status>=300 {
+            e.kind="fail"
+            e.value=r.path.clone()
+        } else {
+            if r.path.starts_with("/api/connections/") { c.feed+=1 }
+            if text(e.data,"status")!="error" { reset=r.form.clone() }
+            e.kind=r.path.clone()
+        }
+    }
+    let form=e.kind.clone()
+    let f=update(mut c.app,move e)
+    f.reset_form=move reset
+    if f.html.contains_str("root") { c.session+=1 }
+    for i in 0..f.reads.len() {
+        let path=f.reads[i].clone()
+        enqueue(c,mut f,path,"")
+    }
+    if !f.post.is_empty() {
+        let path=f.post.clone()
+        enqueue(c,mut f,path,form)
+    }
+    f
+}
+
+test "private responses cannot outlive visibility or a controller session" {
+    let c=Client {app:App {paired:true}}
+    let f=client_update(mut c,Event {kind:"sync"})
+    assert f.requests[1].path=="/api/connections" && f.requests[1].timeout==5000
+    let _=client_update(mut c,Event {kind:"hidden"})
+    let late=client_update(mut c,Event {kind:"http",request:Request {path:"/api/connections",feed:1},http_status:200})
+    assert !late.html.contains_str("feeds")
+    let _=client_update(mut c,Event {kind:"revoked"})
+    let stale=client_update(mut c,Event {kind:"http",request:Request {path:"/api/snapshot"},http_status:200})
+    assert !stale.html.contains_str("groceries") && !c.app.paired
+}

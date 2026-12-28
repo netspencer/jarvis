@@ -5,17 +5,15 @@ import { browserMedia } from '../web/src/voice'
 const $ = id => document.getElementById(id)
 import { openSession } from './bridge'
 const {dispatch,wav} = await openSession('/app.wasm', 'jarvis_open')
-let tick, session = 0
-let feedVersion = 0
+let tick
 const pending = new Set(), rendered = new Map()
 let scene, loading, revision, projection, mode, bounds
 let toast
 const media = browserMedia(wav,send)
 
-function send(kind, value = '', data = {}) {
-  const view = dispatch(kind, value, data)
+function send(...args) {
+  const view = dispatch(...args)
   if ('root' in view.html) {
-    session++
     media.reset()
     unload()
     rendered.clear()
@@ -45,58 +43,54 @@ function send(kind, value = '', data = {}) {
     if (view.scene !== revision) {
       unload()
       revision = view.scene
-      if (revision) loadScene(revision,bounds)
+      if (revision) loadScene(revision,view.plan)
     }
   }
   if (changed || view.mode) position()
   if (view.playing && !tick) tick = setInterval(()=>send('tick'),70)
   if (!view.playing && tick) {clearInterval(tick); tick = undefined}
-  for (const path of view.reads) transport(path)
-  const payload=media.apply(view)
-  if (view.post) transport(view.post,payload || view.body,kind,view.turn)
+  if (view.reset_form) {
+    for (const el of document.forms) if (el.dataset.form === view.reset_form) el.reset()
+  }
+  const payload = media.apply(view)
+  for (const request of view.requests) {
+    transport(request,request.path === view.post ? payload || view.body : undefined)
+  }
 }
 
-async function transport(path, body, form, turn) {
-  const version = session
-  const feed = path==='/api/connections'
-  const generation = feedVersion
-  const key = version + path + (feed ? generation : '')
+async function transport(request, body) {
+  const {session,path,feed,timeout} = request
+  const key = session + path + ':' + feed
   if (!body && pending.has(key)) return
-  pending.add(key)
-  let data
+  if (!body) pending.add(key)
+  let data = {}, status = 0
   try {
-    const response = await fetch(path, {cache:'no-store',signal:AbortSignal.timeout(path==='/api/connections'?5000:55000),
+    const response = await fetch(path, {cache:'no-store',signal:AbortSignal.timeout(timeout),
       ...(body ? {method:'POST',headers:body instanceof FormData ? {} : {'Content-Type':'application/json'},body} : {})})
-    if (version!==session) return
-    if (response.status===401 && path!=='/api/auth/pair') {send('revoked');return}
-    if (!response.ok) throw Error(String(response.status))
-    const raw = await response.text()
-    data = raw ? JSON.parse(raw) : {}
+    if (response.ok) {
+      const raw = await response.text()
+      if (raw) data = JSON.parse(raw)
+    }
+    status = response.status
   } catch {
-    if (version===session && (!feed || generation===feedVersion)) send('fail',path,{turn})
-    return
-  } finally {pending.delete(key)}
-  if (version!==session || (feed && generation!==feedVersion)) return
-  if (path.startsWith('/api/connections/')) feedVersion++
-  if (form && data.status !== 'error') {
-    for (const el of document.forms) if (el.dataset.form === form) el.reset()
-  }
-  if (!path.endsWith('/stop')) send(path,'',data)
+    // Network errors use status zero.
+  } finally { if (!body) pending.delete(key) }
+  send('http','',data,request,status)
 }
 
 function unload() {
   loading?.abort()
   loading=scene=projection=revision=undefined
 }
-async function loadScene(key, viewBox) {
+async function loadScene(url, plan) {
   loading=new AbortController()
   const signal=loading.signal
   try {
-    const res=await fetch('/api/vacuum/model/'+encodeURIComponent(key),{signal,cache:'no-store'})
+    const res=await fetch(url,{signal,cache:'no-store'})
     if (!res.ok) throw Error(String(res.status))
     const buffer=await res.arrayBuffer()
     if (signal.aborted) return
-    const model=await createFloorScene($('stage').querySelector('canvas'),buffer,viewBox,
+    const model=await createFloorScene($('stage').querySelector('canvas'),buffer,plan,
       p=>{projection=p;position()},signal)
     if (!model || signal.aborted) return
     scene=model
@@ -115,8 +109,7 @@ function position() {
     svg.removeAttribute('viewBox')
     $('plane').setAttribute('transform',p.floor)
   } else {
-    const [x,y,w,h]=bounds.split(/\s+/).map(Number)
-    svg.setAttribute('viewBox',[x-9,y-9,w+18,h+18].join(' '))
+    svg.setAttribute('viewBox',bounds)
     $('plane').removeAttribute('transform')
   }
   host.querySelectorAll('.upright').forEach(el=>el.setAttribute('transform',p ? p.upright : 'scale(1)'))
@@ -162,10 +155,6 @@ send('boot')
 setInterval(()=>{if (!document.hidden) send('poll')},2000)
 setInterval(()=>{if (!document.hidden) send('sync')},5500)
 document.addEventListener('visibilitychange',()=>{
-  if (!document.hidden) {send('sync');send('poll')}
-  else if ($('feeds')) {
-    feedVersion++
-    rendered.delete('feeds')
-    $('feeds').replaceChildren()
-  }
+  send(document.hidden ? 'hidden' : 'visible')
+  if (!document.hidden) send('poll')
 })
