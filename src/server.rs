@@ -327,6 +327,7 @@ pub fn build_control_router(state: AppState) -> Router {
         .route("/api/auth/pair", post(control_pair))
         .route("/api/auth/logout", post(control_logout))
         .route("/api/snapshot", get(control_snapshot))
+        .route("/api/vacuum/rooms", get(control_vacuum_rooms))
         .route("/api/vacuum/map", get(control_vacuum_map))
         .route("/api/vacuum", get(control_vacuum))
         .route("/api/commands", post(control_commands))
@@ -668,6 +669,18 @@ struct ActivateSceneArgs {
     scene_name: String,
 }
 
+async fn control_vacuum_rooms(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    check_origin(&headers, &state.control_origins, false)?;
+    authenticate_controller(&state, &headers).await?;
+    let unavailable = || ApiError::new(StatusCode::NOT_FOUND, "No room map available.");
+    let vacuum = state.household.vacuum.as_ref().ok_or_else(unavailable)?;
+    let layout = vacuum.rooms().await.ok_or_else(unavailable)?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(layout)).into_response())
+}
+
 async fn control_vacuum_map(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -884,6 +897,25 @@ async fn control_commands(
 
             state.household.publish_reminders(&outcome);
             Ok(Json(outcome.receipt))
+        }
+        "vacuum.clean_room" => {
+            let selection: crate::vacuum::CleanRoom =
+                serde_json::from_value(args).map_err(|_| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "Expected a room ID and map revision.",
+                    )
+                })?;
+            Ok(Json(
+                household::execute_room_clean(
+                    &state.household,
+                    &device.id,
+                    ctx,
+                    &payload_hash,
+                    selection,
+                )
+                .await?,
+            ))
         }
         "vacuum.command" => {
             let command: crate::vacuum::Command = serde_json::from_value(args).map_err(|_| {

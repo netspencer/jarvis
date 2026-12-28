@@ -296,6 +296,43 @@ pub async fn execute_vacuum(
     .await
 }
 
+pub async fn execute_room_clean(
+    runtime: &Household,
+    caller: &str,
+    ctx: ReceiptContext,
+    hash: &str,
+    selection: crate::vacuum::CleanRoom,
+) -> Result<OperationReceipt, StoreError> {
+    use crate::vacuum::RoomResult;
+    dispatch_once(runtime, caller, ctx, hash, "vacuum.clean_room", async {
+        let result = match &runtime.vacuum {
+            Some(v) => v.clean_room(&selection).await,
+            None => RoomResult::Disabled,
+        };
+        let (status, message) = match result {
+            RoomResult::Accepted => (
+                "accepted_unconfirmed_state",
+                "Room cleaning accepted. Check the robot for progress.",
+            ),
+            RoomResult::Busy => (
+                "error",
+                "The vacuum is busy or unavailable. No new job was sent.",
+            ),
+            RoomResult::Stale => (
+                "error",
+                "The room or map changed. Refresh the map before cleaning.",
+            ),
+            RoomResult::Disabled => ("disabled", "Room control is unavailable."),
+            RoomResult::Uncertain => (
+                "uncertain",
+                "No confirmation from the vacuum. Check it before trying again.",
+            ),
+        };
+        (status.into(), message.into())
+    })
+    .await
+}
+
 async fn dispatch_once(
     runtime: &Household,
     caller_device_id: &str,

@@ -82,8 +82,46 @@ pub enum Outcome {
     Uncertain,
 }
 
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Room {
+    pub id: u32,
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Layout {
+    pub revision: String,
+    #[serde(rename = "viewBox")]
+    pub view_box: String,
+    pub rooms: Vec<Room>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanRoom {
+    pub revision: String,
+    pub room_id: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoomResult {
+    Accepted,
+    Busy,
+    Stale,
+    Uncertain,
+    Disabled,
+}
+
 #[async_trait]
 pub trait Vacuum: Send + Sync {
+    async fn rooms(&self) -> Option<Layout> {
+        None
+    }
+    async fn clean_room(&self, _: &CleanRoom) -> RoomResult {
+        RoomResult::Disabled
+    }
     fn can_command(&self) -> bool {
         false
     }
@@ -93,8 +131,63 @@ pub trait Vacuum: Send + Sync {
 
 struct Ecovacs(std::path::PathBuf);
 
+impl Ecovacs {
+    #[cfg(unix)]
+    async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        message: serde_json::Value,
+        seconds: u64,
+    ) -> Option<T> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixStream;
+        let path = self.0.with_file_name("ecovacs-rooms.sock");
+        tokio::time::timeout(Duration::from_secs(seconds), async {
+            let mut stream = UnixStream::connect(path).await.ok()?;
+            stream
+                .write_all(format!("{message}\n").as_bytes())
+                .await
+                .ok()?;
+            let mut response = Vec::new();
+            stream
+                .take(1024 * 1024)
+                .read_to_end(&mut response)
+                .await
+                .ok()?;
+            serde_json::from_slice(&response).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
 #[async_trait]
 impl Vacuum for Ecovacs {
+    #[cfg(unix)]
+    async fn rooms(&self) -> Option<Layout> {
+        self.request(serde_json::json!({"op":"rooms"}), 3).await
+    }
+
+    #[cfg(unix)]
+    async fn clean_room(&self, selection: &CleanRoom) -> RoomResult {
+        #[derive(Deserialize)]
+        struct Reply {
+            result: RoomResult,
+        }
+        let Some(layout) = self.rooms().await else {
+            return RoomResult::Disabled;
+        };
+        if layout.revision != selection.revision
+            || !layout.rooms.iter().any(|room| room.id == selection.room_id)
+        {
+            return RoomResult::Stale;
+        }
+        let request = serde_json::json!({"op":"clean","revision":selection.revision,"room_id":selection.room_id});
+        self.request::<Reply>(request, 38)
+            .await
+            .map_or(RoomResult::Uncertain, |r| r.result)
+    }
+
     async fn status(&self) -> Option<Status> {
         let bytes = tokio::fs::read(&self.0).await.ok()?;
         let status: Status = serde_json::from_slice(&bytes).ok()?;

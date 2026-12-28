@@ -708,3 +708,62 @@ async fn direct_ecovacs_snapshot_is_private_read_only_and_expires() {
     write(now - 100);
     assert_eq!(phone.get(&url).send().await.unwrap().status(), 502);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn room_bridge_limits_targets_and_replays_without_redispatch() {
+    use serde_json::{json, Value};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let folder = TempDir::new_in("/tmp").unwrap();
+    let socket = tokio::net::UnixListener::bind(folder.path().join("ecovacs-rooms.sock")).unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let received = count.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = socket.accept().await {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
+            let reply = if message["op"] == "rooms" {
+                json!({"revision":"abc","viewBox":"0 0 10 10","rooms":[{"id":4,"name":"Kitchen","path":"M1 1"}]})
+            } else {
+                assert_eq!(message, json!({"op":"clean","room_id":4,"revision":"abc"}));
+                received.fetch_add(1, Ordering::SeqCst);
+                json!({"result":"accepted"})
+            };
+            reader
+                .get_mut()
+                .write_all(reply.to_string().as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    let mut cfg = Config::for_tests(folder.path().join("jarvis.sqlite"));
+    cfg.ecovacs_status_file = Some(folder.path().join("ecovacs-status.json"));
+    let servers = spawn_servers(cfg, Arc::new(FakeClock::new(Utc::now())))
+        .await
+        .unwrap();
+    let base = format!("http://{}", servers.control_addr);
+    let url = format!("{base}/api/vacuum/rooms");
+    assert_eq!(Client::new().get(&url).send().await.unwrap().status(), 401);
+    let phone = pair_controller(&servers.state.store, servers.control_addr, "Phone").await;
+    let resp = phone.get(&url).send().await.unwrap();
+    assert_eq!(resp.headers()["cache-control"], "private, no-store");
+    assert_eq!(
+        resp.json::<Value>().await.unwrap()["rooms"][0]["name"],
+        "Kitchen"
+    );
+    for (key, id, rev, status) in [
+        ("old", 4, "wrong", "error"),
+        ("missing", 5, "abc", "error"),
+        ("a", 4, "abc", "accepted_unconfirmed_state"),
+        ("a", 4, "abc", "accepted_unconfirmed_state"),
+    ] {
+        let receipt=phone.post(format!("{base}/api/commands")).header(ORIGIN,&base)
+        .json(&json!({"request_id":key,"operation":"vacuum.clean_room","args":{"room_id":id,"revision":rev}}))
+        .send().await.unwrap().json::<OperationReceipt>().await.unwrap();
+        assert_eq!(receipt.status, status);
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    task.abort();
+}
