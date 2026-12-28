@@ -6,12 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MOCK_MEDIA_INIT_SCRIPT } from './helpers/mockMedia';
 
-const cwd = fileURLToPath(new URL('../../blood/', import.meta.url));
-const binary = path.join(cwd,'bin/jarvis');
+const blood = fileURLToPath(new URL('../../blood/', import.meta.url));
+const binary = path.join(blood,'bin/jarvis');
 test.skip(!fs.existsSync(binary),'Run blood/build.sh first');
 
 test('standalone Blood services pair, persist, synchronize, revoke and reject cross-role traffic', async ({ browser }) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-blood-')));
+  const cwd=dir; // The deployed binary must work without the repository or web assets.
   // Deliberately exclude all real provider credentials and device configuration.
   const env = { PATH: process.env.PATH, JARVIS_DB:path.join(dir,'home.sqlite'), TZ:'America/Los_Angeles', JARVIS_PROFILE:'test' };
   const start = async (name:string, port:number) => {

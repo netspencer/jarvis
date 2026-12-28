@@ -1,7 +1,8 @@
 namespace server
 
 priv fn asset(path: str, mime: str) -> http.Response needs { std.sys.Fs } {
-    let data = std.sys.Fs.read("public/$path") catch { std.sys.IoError { .. } => return http.Response.empty(404) }
+    let data = resource("public/$path")
+    if data.len()==0 { return http.Response.empty(404) }
     http.Response.bytes(200, move data).with_content_type(mime)
 }
 

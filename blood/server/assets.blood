@@ -1,0 +1,7 @@
+namespace server
+
+// Source-tree tests read the same allowlisted resources that ship in the binary.
+// pack.sh replaces this module only in a disposable build directory.
+priv fn resource(path:str) -> Vec<u8> needs {std.sys.Fs} {
+    std.sys.Fs.read(path) ?? []
+}

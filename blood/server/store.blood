@@ -46,8 +46,8 @@ priv fn sql(statement:str,args:Vec<str>) -> str needs {System} {
 
 priv fn setup() -> bool needs {System,std.sys.Fs} {
     for file in ["../migrations/001_core.sql","../migrations/002_reminders.sql","server/schema.sql"] {
-        let ddl = std.sys.Fs.read(file) catch {std.sys.IoError {..} => return false}
-        if System.script(ddl) != 1 { return false }
+        let ddl = resource(file)
+        if ddl.len()==0 || System.script(ddl) != 1 { return false }
     }
     true
 }

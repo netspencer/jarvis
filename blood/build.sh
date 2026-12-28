@@ -13,8 +13,6 @@ blood pkg fetch
 blood --frozen check --all-errors
 blood --frozen test
 mkdir -p bin ../.local/native
-blood --frozen build server.main -o bin/jarvis.next
-mv bin/jarvis.next bin/jarvis
 blood --frozen build browser.open --target wasm32-unknown-unknown --emit cdylib --opt z -o public/app.wasm
 
 [ -x ../web/node_modules/.bin/esbuild ] || npm ci --prefix ../web
@@ -24,6 +22,7 @@ bundle() {
 bundle host.js public/host.js
 bundle display.js public/jarvis-tv.js
 cp display.html public/display.html
+./pack.sh
 if [ "${1:-}" = --with-baseline ]; then
   npm --prefix ../web run build
   assets=../web/dist/assets
