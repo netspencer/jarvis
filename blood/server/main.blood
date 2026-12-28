@@ -22,7 +22,7 @@ priv fn turn_route(path: str, post: bool) -> bool {
         let b = parts[3].byte(i)
         if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b == '-') { return false }
     }
-    parts[4] == (if post { "stop" } else { "audio" })
+    if post { parts[4]=="stop" || parts[4]=="continue" } else { parts[4]=="audio" }
 }
 
 priv fn allowed(path: str, post: bool) -> bool {
@@ -51,13 +51,14 @@ priv fn authorize_status(id:str,tv:bool) -> http.Response needs {System,std.sys.
     if tv { return json(200,r#"{"authenticated":true}"#) }
     let name=sql("SELECT name FROM devices WHERE id=?",[id.clone()])
     let mapped=!env("JARVIS_ECOVACS_DIR").is_empty()
-    let hub=!mapped && !env("HA_VACUUM_ENTITY").is_empty()
-    let scene=env("HA_SCENE_NAME")
+    let hub=!mapped && ha_ready() && setting("HA_VACUUM_ENTITY").starts_with("vacuum.")
+    let scene=if ha_ready() && setting("HA_SCENE_ENTITY").starts_with("scene.") {setting("HA_SCENE_NAME")} else {""}
     json(200,"{\"authenticated\":true,\"role\":\"controller\",\"device_id\":${quote(id)},\"device_name\":${quote(name)},\"vacuum_enabled\":${mapped || hub},\"vacuum_control\":$hub,\"vacuum_map\":$mapped,\"home_scene_name\":${quote(scene)}}")
 }
 
 priv fn vacuum_api(path:str) -> http.Response needs {System,std.sys.Fs,std.sys.Env} {
     let dir=env("JARVIS_ECOVACS_DIR")
+    if dir.is_empty() && path=="/api/vacuum" { return json(200,ha_status()) }
     if dir.is_empty() { return http.Response.empty(404) }
     if path=="/api/vacuum" { return json(200,observed_status()) }
     if path=="/api/vacuum/history" {
@@ -132,6 +133,7 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
     }
     if path=="/api/snapshot" { return snapshot() }
     if path.starts_with("/api/vacuum") { return vacuum_api(path) }
+    if path.starts_with("/api/turns") { return turns(id,path,mime,req.body_bytes(),data) }
     if path=="/api/commands" {
         let reply=command(id,data)
         if reply=="conflict" { return http.Response.empty(409) }

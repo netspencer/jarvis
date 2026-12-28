@@ -6,7 +6,7 @@ import { VoiceRecorder, AudioPlaybackManager } from '../web/src/voice'
 const $ = id => document.getElementById(id)
 import { openSession } from './bridge'
 const dispatch = await openSession('/app.wasm', 'jarvis_open')
-let tick, session = 0
+let tick, session = 0, activeTurn
 const pending = new Set(), rendered = new Map()
 let scene, loading, revision, projection, mode, bounds
 let recorder, recording, toast
@@ -60,6 +60,7 @@ function media(view) {
 
 function send(kind, value = '', data = {}) {
   const view = dispatch(kind, value, data)
+  if ('voice' in view.html || 'root' in view.html) activeTurn=view.turn
   if ('root' in view.html) {
     session++
     releaseMic()
@@ -117,6 +118,14 @@ async function transport(path, body, form, turn) {
     if (!response.ok) throw Error(String(response.status))
     const raw = await response.text()
     data = raw ? JSON.parse(raw) : {}
+    if (path==='/api/turns' && data.status==='pending') {
+      if (version!==session || turn!==activeTurn || data.turn_id!==turn) return
+      const next=await fetch('/api/turns/'+turn+'/continue',{
+        method:'POST', headers:{'Content-Type':'application/json'}, body:'{}', signal:AbortSignal.timeout(55000)
+      })
+      if (!next.ok) throw Error(String(next.status))
+      data=await next.json()
+    }
   } catch {
     if (version===session) send('fail',path,{turn})
     return

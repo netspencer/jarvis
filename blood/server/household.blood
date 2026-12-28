@@ -119,6 +119,14 @@ priv fn command(who:str,cmd:std.json.Value) -> str needs {System,std.sys.Env} {
         return prior
     }
     let rid = uuid()
+    if op=="home.activate_scene" || op=="vacuum.command" {
+        // Commit the deduplication key before crossing the physical device boundary.
+        let reserved=Outcome {status:"uncertain",message:"Check device before retrying."}
+        let _=receipt(who,key,op,hash,rid,reserved)
+        if !commit() { return "" }
+        let outcome=external(who,op,args)
+        return sql("UPDATE operation_receipts SET status=?1,message=?2,receipt_json=json_set(receipt_json,'$.status',?1,'$.message',?2) WHERE receipt_id=?3 RETURNING receipt_json",[outcome.status,outcome.message,rid])
+    }
     let r = if op.starts_with("groceries.") { grocery(op,args,rid,who) }
         else if op.starts_with("reminders.") { reminder(op,args,who) }
         else if op=="vacuum.clean_room" { queue_room(args,rid) }
