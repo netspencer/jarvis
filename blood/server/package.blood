@@ -1,6 +1,10 @@
 Package {
     name: "server"
     entry: "server.main"
+    ffi: Ffi {
+        symbols: ["jv_*"]
+        macos: Link { c_sources: ["platform.c"], libs: ["sqlite3", "curl", "lzma"], frameworks: ["Security","CoreFoundation"] }
+    }
     deps: [
         Dep { name: "core", source: .Path { path: "../core" } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
