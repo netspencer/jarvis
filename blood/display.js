@@ -32,6 +32,31 @@ function disconnect() {
 }
 
 function connect() {
+  if (location.pathname === '/') {
+    // Native display listener. Serialize events and never retry a lost ACK.
+    let closed = false, timer, deadline
+    const messages = [{type:'connected'}]
+    socket = {
+      readyState: WebSocket.OPEN,
+      send: message => messages.push(JSON.parse(message)),
+      close() { closed=true; clearTimeout(timer); clearTimeout(deadline) }
+    }
+    async function poll() {
+      deadline = setTimeout(() => { if (!closed) disconnect() }, 3500)
+      try {
+        const res = await fetch('/api/display/poll', {method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify(messages.shift() ?? {})})
+        if (!res.ok) throw Error()
+        const data = await res.json()
+        if (closed) return
+        clearTimeout(deadline)
+        send('message','',data)
+        if (!closed) timer = setTimeout(poll,350)
+      } catch { if (!closed) disconnect() }
+    }
+    poll()
+    return
+  }
   socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws')
   socket.onmessage = event => {
     try { send('message', '', JSON.parse(event.data)) }

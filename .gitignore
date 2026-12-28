@@ -62,3 +62,5 @@ ecovacs-*.glb
 /blood/public/host.js
 /blood/public/app.wasm
 /blood/bin/
+/blood/public/jarvis-tv.js
+/blood/public/display.html

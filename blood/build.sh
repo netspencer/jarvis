@@ -25,5 +25,7 @@ bundle() {
 bundle host.js public/host.js
 assets=../web/dist/assets
 bundle display.js "$assets/jarvis-tv.js"
+cp "$assets/jarvis-tv.js" public/jarvis-tv.js
+cp display.html public/display.html
 cp display.html "$assets/jarvis-tv.html"
 cp public/app.wasm "$assets/jarvis-tv.wasm"
