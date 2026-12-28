@@ -343,6 +343,31 @@ impl AgentModel for ScriptedModel {
             }]));
         }
 
+        if input.tools.iter().any(|t| t.name == "vacuum_command") {
+            let action = match lower.trim_end_matches(['.', '?']) {
+                "start vacuum" | "start the vacuum" | "resume the vacuum" => Some("start"),
+                "pause vacuum" | "pause the vacuum" => Some("pause"),
+                "dock vacuum" | "dock the vacuum" => Some("dock"),
+                "vacuum status" | "vacuum battery" => Some("status"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                if !input.prior_steps.is_empty() {
+                    return Ok(ModelStepOutput::FinalText(String::new()));
+                }
+                let (name, args) = if action == "status" {
+                    ("vacuum_status", serde_json::json!({}))
+                } else {
+                    ("vacuum_command", serde_json::json!({"action":action}))
+                };
+                return Ok(ModelStepOutput::ToolCalls(vec![ProposedToolCall {
+                    call_id: Uuid::new_v4().to_string(),
+                    name: name.into(),
+                    raw_arguments: args.to_string(),
+                }]));
+            }
+        }
+
         // Lighting scene (ONLY when home_activate_scene tool is registered!)
         let home_enabled = input.tools.iter().any(|t| t.name == "home_activate_scene");
         if let Some(scene_name) = parse_lighting_scene(text) {
@@ -678,8 +703,11 @@ pub async fn run_agent_turn(
         .home_client
         .as_ref()
         .map(|h| h.configured_scene_name());
-    let tools = available_tool_definitions(home_scene_name);
-    let system_prompt = build_system_prompt(&runtime.timezone, home_scene_name);
+    let tools = available_tool_definitions(home_scene_name, runtime.vacuum.is_some());
+    let mut system_prompt = build_system_prompt(&runtime.timezone, home_scene_name);
+    if runtime.vacuum.is_some() {
+        system_prompt.push_str(" You can also check the vacuum or act on explicit immediate start, pause, and dock requests. Room selection and scheduling are unavailable. Never substitute whole-house cleaning or retry an uncertain command.");
+    }
     let (last_topic, session_exchanges) = session_memory.get_context(&caller.id);
 
     let overall_deadline = tokio::time::Instant::now() + deadline;
@@ -792,7 +820,7 @@ pub async fn run_agent_turn(
                             if call.name.starts_with("reminders") {
                                 touched_reminders = true;
                             }
-                            if call.name.starts_with("home") {
+                            if call.name.starts_with("home") || call.name.starts_with("vacuum") {
                                 touched_home = true;
                             }
                             if let Some(receipt) = out.receipt {

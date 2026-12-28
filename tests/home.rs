@@ -632,5 +632,24 @@ async fn vacuum_is_private_allowlisted_and_deduplicated_independently_of_lightin
             status
         );
     }
+    for text in ["Vacuum status", "Dock the vacuum"] {
+        let turn = phone
+            .post(format!("{base}/api/turns"))
+            .header(ORIGIN, &base)
+            .json(&json!({"turn_id":Uuid::new_v4().to_string(),"text":text}))
+            .send()
+            .await
+            .unwrap()
+            .json::<TurnResponse>()
+            .await
+            .unwrap();
+        assert_eq!(turn.status, "completed");
+        if text == "Vacuum status" {
+            assert!(turn.response_text.contains("83%"));
+        } else {
+            assert_eq!(turn.receipts[0].operation, "vacuum.command");
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     task.abort();
 }

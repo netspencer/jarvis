@@ -25,6 +25,8 @@ pub enum LogicalTool {
     RemindersCancel,
     RemindersAcknowledge,
     HomeActivateScene,
+    VacuumStatus,
+    VacuumCommand,
 }
 
 impl LogicalTool {
@@ -39,6 +41,8 @@ impl LogicalTool {
             LogicalTool::RemindersList => "reminders.list",
             LogicalTool::RemindersCancel => "reminders.cancel",
             LogicalTool::RemindersAcknowledge => "reminders.acknowledge",
+            LogicalTool::VacuumStatus => "vacuum.status",
+            LogicalTool::VacuumCommand => "vacuum.command",
             LogicalTool::HomeActivateScene => "home.activate_scene",
         }
     }
@@ -54,13 +58,19 @@ impl LogicalTool {
             LogicalTool::RemindersList => "reminders_list",
             LogicalTool::RemindersCancel => "reminders_cancel",
             LogicalTool::RemindersAcknowledge => "reminders_acknowledge",
+            LogicalTool::VacuumStatus => "vacuum_status",
+            LogicalTool::VacuumCommand => "vacuum_command",
             LogicalTool::HomeActivateScene => "home_activate_scene",
         }
     }
 
     /// Resolve a provider tool name (or logical name) against the allowed registry.
     /// Rejects `home_activate_scene` whenever Home Assistant is unconfigured.
-    pub fn from_provider_name(name: &str, home_enabled: bool) -> Option<Self> {
+    pub fn from_provider_name(
+        name: &str,
+        home_enabled: bool,
+        vacuum_enabled: bool,
+    ) -> Option<Self> {
         let tool = match name.trim() {
             "groceries_list" | "groceries.list" => LogicalTool::GroceriesList,
             "groceries_add" | "groceries.add" => LogicalTool::GroceriesAdd,
@@ -73,6 +83,8 @@ impl LogicalTool {
             "reminders_list" | "reminders.list" => LogicalTool::RemindersList,
             "reminders_cancel" | "reminders.cancel" => LogicalTool::RemindersCancel,
             "reminders_acknowledge" | "reminders.acknowledge" => LogicalTool::RemindersAcknowledge,
+            "vacuum_command" | "vacuum.command" if vacuum_enabled => LogicalTool::VacuumCommand,
+            "vacuum_status" | "vacuum.status" if vacuum_enabled => LogicalTool::VacuumStatus,
             "home_activate_scene" | "home.activate_scene" if home_enabled => {
                 LogicalTool::HomeActivateScene
             }
@@ -116,7 +128,10 @@ pub struct ToolExecutionOutput {
 
 /// Return the provider-compatible Rig `ToolDefinition` list for all currently enabled tools.
 /// `home_activate_scene` is strictly omitted when Home Assistant is unconfigured.
-pub fn available_tool_definitions(home_scene_name: Option<&str>) -> Vec<ToolDefinition> {
+pub fn available_tool_definitions(
+    home_scene_name: Option<&str>,
+    vacuum_enabled: bool,
+) -> Vec<ToolDefinition> {
     let mut defs = vec![
         ToolDefinition {
             name: LogicalTool::GroceriesList.provider_name().to_string(),
@@ -254,6 +269,19 @@ pub fn available_tool_definitions(home_scene_name: Option<&str>) -> Vec<ToolDefi
         },
     ];
 
+    if vacuum_enabled {
+        defs.push(ToolDefinition {
+            name: LogicalTool::VacuumStatus.provider_name().into(),
+            description: "Read the household vacuum state and available battery level.".into(),
+            parameters: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
+        });
+        defs.push(ToolDefinition {
+            name: LogicalTool::VacuumCommand.provider_name().into(),
+            description: "Only on an explicit immediate request, start or resume whole-house cleaning, pause, or dock. Never use for room-specific or future requests.".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"action":{"type":"string","enum":["start","pause","dock"]}},"required":["action"],"additionalProperties":false}),
+        });
+    }
+
     if let Some(scene_name) = home_scene_name {
         defs.push(ToolDefinition {
             name: LogicalTool::HomeActivateScene.provider_name().to_string(),
@@ -330,8 +358,9 @@ pub async fn execute_tool_call(
     }
 
     let home_enabled = runtime.home_client.is_some();
-    let logical = LogicalTool::from_provider_name(provider_tool_name, home_enabled)
-        .ok_or_else(|| ToolExecError::UnknownTool(provider_tool_name.to_string()))?;
+    let logical =
+        LogicalTool::from_provider_name(provider_tool_name, home_enabled, runtime.vacuum.is_some())
+            .ok_or_else(|| ToolExecError::UnknownTool(provider_tool_name.to_string()))?;
 
     let args_value: serde_json::Value = if raw_arguments.trim().is_empty() {
         serde_json::json!({})
@@ -365,6 +394,58 @@ pub async fn execute_tool_call(
     }
 
     match logical {
+        LogicalTool::VacuumStatus => {
+            if args_value != serde_json::json!({}) {
+                return Err(ToolExecError::InvalidArguments(
+                    "Vacuum status takes no arguments.".into(),
+                ));
+            }
+            let vacuum = runtime
+                .vacuum
+                .as_ref()
+                .ok_or_else(|| ToolExecError::UnknownTool(provider_tool_name.into()))?;
+            let status = vacuum.status().await;
+            let summary = match &status {
+                None => "Vacuum status unavailable.".into(),
+                Some(s) => {
+                    let mut text = format!(
+                        "Vacuum state is {}.",
+                        format!("{:?}", s.state).to_lowercase()
+                    );
+                    if let Some(battery) = s.battery {
+                        text.push_str(&format!(" Battery at {battery}%."));
+                    }
+                    text
+                }
+            };
+            Ok(ToolExecutionOutput {
+                receipt: None,
+                summary,
+                model_result: serde_json::json!({"vacuum": status}),
+                needs_clarification: false,
+                touched_groceries: false,
+            })
+        }
+        LogicalTool::VacuumCommand => {
+            let command: crate::vacuum::Command = serde_json::from_value(args_value.clone())
+                .map_err(|e| ToolExecError::InvalidArguments(e.to_string()))?;
+            let ctx = ReceiptContext::TurnStep {
+                turn_id: turn_id.into(),
+                step_index,
+                normalized_action_key: Some(format!("vacuum.command:{}", command.action.name())),
+            };
+            let hash = canonical_payload_hash(logical.logical_name(), &args_value);
+            let receipt =
+                crate::household::execute_vacuum(runtime, &caller.id, ctx, &hash, command.action)
+                    .await?;
+            Ok(ToolExecutionOutput {
+                summary: receipt.message.clone(),
+                model_result: serde_json::json!(receipt),
+                receipt: Some(receipt),
+                needs_clarification: false,
+                touched_groceries: false,
+            })
+        }
         LogicalTool::GroceriesList => {
             let list = groceries::list_groceries(&runtime.store).await?;
             let open_items: Vec<&GroceryItem> = list.items.iter().filter(|i| !i.checked).collect();
@@ -1025,7 +1106,7 @@ impl Tool for RigGroceriesAddTool {
     type Output = ToolExecutionOutput;
 
     async fn definition(&self, _prompt: String) -> ToolDefinition {
-        available_tool_definitions(None)
+        available_tool_definitions(None, false)
             .into_iter()
             .find(|d| d.name == Self::NAME)
             .expect("groceries_add definition exists")
@@ -1095,7 +1176,7 @@ impl Tool for RigDisplayShowGroceriesTool {
     type Output = ToolExecutionOutput;
 
     async fn definition(&self, _prompt: String) -> ToolDefinition {
-        available_tool_definitions(None)
+        available_tool_definitions(None, false)
             .into_iter()
             .find(|d| d.name == Self::NAME)
             .expect("display_show_groceries definition exists")
