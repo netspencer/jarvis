@@ -100,3 +100,87 @@ test('room selection previews the right name and sends one explicit clean', asyn
     await server.stop();
   }
 });
+
+test('3D follows readings, preserves replay across views, and dispatches only confirmed taps', async ({page}) => {
+  const server = await DisposableJarvisServer.start();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await pairControllerPage(page, server, 'Map phone');
+    await page.route('**/api/auth/status', async route => {
+      const response = await route.fetch();
+      await route.fulfill({response, json:{...await response.json(),vacuum_enabled:true,vacuum_control:false}});
+    });
+    let docked = true;
+    const revision = 'ab12';
+    const points = Array.from({length:100}, (_,i) => [i,40,i !== 0 && i !== 50]);
+    await page.route('**/api/vacuum', route => route.fulfill({json:{
+      state:docked ? 'docked' : 'cleaning', observed_at:docked ? 1000 : 1002, battery:85,
+      tracking:{revision, robot:docked ? null : [72,42], dock:[8,28], points}
+    }}));
+    await page.route('**/api/vacuum/rooms', route => route.fulfill({json:{
+      revision, has_model:true, viewBox:'0 0 100 100', rooms:[
+        {id:1,name:'Study',path:'M0 0H50V100H0Z'},
+        {id:2,name:'Room 2',path:'M50 0H100V100H50Z'}
+      ]
+    }}));
+    await page.route('**/api/vacuum/history', route => route.fulfill({json:[
+      {revision,saved_at:800,points}, {revision:'dead',saved_at:500,points}
+    ]}));
+    // Minimal self-contained glTF in place of a private household asset.
+    const fixture = {asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],
+      nodes:[{extras:{roomNames:{'2':'Den'}}}]};
+    await page.route('**/api/vacuum/model/*', route => route.fulfill({json:fixture}));
+    const sent: unknown[] = [];
+    await page.route('**/api/commands', route => {
+      sent.push(route.request().postDataJSON().args);
+      return route.fulfill({json:{message:'Accepted',status:'accepted_unconfirmed_state'}});
+    });
+    await page.reload();
+    const panel = page.getByTestId('cleaning-section');
+    const marker = page.getByTestId('vacuum-position');
+    const stage = panel.locator('.dimensional');
+    await expect(stage).toBeVisible();
+    await expect(marker).toHaveAttribute('transform','translate(8 28)');
+    await expect(panel.getByLabel('Route history').locator('option')).toHaveCount(2);
+    await panel.getByLabel('Route history').selectOption('800');
+    await panel.getByText('Pause replay').click();
+    await panel.getByLabel('Route point').fill('52');
+    await panel.getByText('Flat map').click();
+    await expect(marker).toHaveAttribute('transform','translate(52 40)');
+    await expect(page.getByTestId('vacuum-trail')).toHaveAttribute('d',/L49 40 M50 40 L51 40/);
+    await expect(panel.getByText('Viewing replay')).toBeDisabled();
+    await panel.getByText('3D',{exact:true}).click();
+    await expect(marker).toHaveAttribute('transform','translate(52 40)');
+    await panel.getByText('Back to live').click();
+    await expect(marker).toHaveAttribute('transform','translate(8 28)');
+    const point = async () => {
+      const rect = (await page.getByTestId('room-path-2').boundingBox())!;
+      return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+    };
+    const from = await point();
+    await page.mouse.move(from.x,from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x-45,from.y+10,{steps:4});
+    await page.mouse.up();
+    await expect(panel.getByText('Select a room')).toBeDisabled();
+    await expect.poll(point).not.toEqual(from);
+    const to = await point();
+    await page.mouse.click(to.x,to.y);
+    await expect(panel.getByText('Clean Den')).toBeEnabled();
+    await panel.getByText('Flat map').click();
+    await expect(panel.getByText('Clean Den')).toBeEnabled();
+    await panel.getByText('3D',{exact:true}).click();
+    expect(sent).toEqual([]);
+    await panel.getByText('Clean Den').click();
+    await expect(panel.getByText('Waiting for vacuum')).toBeDisabled();
+    expect(sent).toEqual([{revision,room_id:2}]);
+    docked = false;
+    await expect(marker).toHaveAttribute('transform','translate(72 42)');
+    await expect(panel.getByRole('heading')).toHaveText('Cleaning · Den');
+    await expect(panel.getByText('Den',{exact:false}).last()).toBeDisabled();
+    await panel.getByLabel('Trail',{exact:true}).uncheck();
+    await expect(page.getByTestId('vacuum-trail')).toHaveCount(0);
+  } finally {
+    await server.stop();
+  }
+});

@@ -74,10 +74,17 @@ export type OperationName =
 export type RunCommand = (operation: OperationName, args: Record<string, unknown>) => Promise<OperationReceipt | null>;
 
 export interface RoomLayout {
+  has_model?: boolean;
   last_request?: { room_id: number; requested_at: string } | null;
   viewBox: string;
   revision: string;
   rooms: { id: number; name: string; path: string }[];
+}
+
+export interface SavedRoute {
+  saved_at: number;
+  revision: string;
+  points: Tracking['points'];
 }
 
 export interface Tracking {

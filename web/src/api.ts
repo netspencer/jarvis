@@ -15,6 +15,7 @@ import type {
   TestCardResponse,
   TurnResponse,
   RoomLayout,
+  SavedRoute,
   VacuumStatus,
   WsConnectionState,
 } from './types';
@@ -116,6 +117,10 @@ export async function logoutController(): Promise<void> {
 
 export function getVacuumRooms(signal: AbortSignal): Promise<RoomLayout> {
   return fetchJson<RoomLayout>('/api/vacuum/rooms', { signal, cache: 'no-store' });
+}
+
+export function getRouteHistory(signal: AbortSignal): Promise<SavedRoute[]> {
+  return fetchJson<SavedRoute[]>('/api/vacuum/history', { signal, cache: 'no-store' });
 }
 
 export function getVacuumStatus(signal: AbortSignal): Promise<VacuumStatus> {

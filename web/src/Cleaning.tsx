@@ -40,7 +40,7 @@ export function Cleaning({ runCommand, onUnauthorized, canControl, hasMap }: Pro
         setRobot(null);
         setFailed(true);
       }
-      timer = window.setTimeout(update, canControl ? 15000 : 4000);
+      timer = window.setTimeout(update, canControl ? 15000 : 2000);
     }
     void update();
     return () => {
