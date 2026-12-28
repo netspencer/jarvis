@@ -52,4 +52,3 @@ svg text{text-anchor:middle;font:600 7px system-ui;fill:#213e36}
 #answer,.row div{overflow-wrap:anywhere;max-width:100%}
 @media(max-width:900px){main{display:block;max-width:750px;padding:0 12px 75px}article{margin-top:12px;padding:16px}}
 @media(max-width:530px){h1{font-size:25px}#stage{height:clamp(360px,49vh,490px)}nav{gap:4px}nav button{padding:6px 8px}.rooms{grid-template-columns:repeat(2,minmax(0,1fr))}.player input{flex-basis:100%}header{gap:9px}header small{font-size:.6rem}}
-
