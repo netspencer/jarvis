@@ -139,9 +139,10 @@ JARVIS_ANTHROPIC_MODEL=claude-sonnet-4-5
 ELEVENLABS_API_KEY=REPLACE_WITH_ELEVENLABS_API_KEY
 ELEVENLABS_VOICE_ID=REPLACE_WITH_ELEVENLABS_VOICE_ID
 
-# Optional Home Assistant lighting scene (U7) — leave commented out to keep disabled
+# Optional Home Assistant devices. Lighting and vacuum can be enabled independently.
 # HA_URL=ws://homeassistant.local:8123/api/websocket
 # HA_TOKEN=REPLACE_WITH_HA_LONG_LIVED_TOKEN
+# HA_VACUUM_ENTITY=vacuum.robot
 # HA_SCENE_ENTITY=scene.kitchen_evening
 # HA_SCENE_NAME=Kitchen Evening
 

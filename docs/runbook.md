@@ -74,12 +74,31 @@ Jarvis runs as **one native Rust binary** (`~/.local/bin/jarvis`) on the always-
 | `ELEVENLABS_VOICE_ID` | *(not needed)* | `<voice-id>` | ElevenLabs voice ID for spoken confirmations |
 | `HA_URL` | *(unset)* | *(optional)* `ws://homeassistant.local:8123/api/websocket` | Optional Home Assistant WebSocket URL (`ws://` or `wss://`, U7); leave unset to disable |
 | `HA_TOKEN` | *(unset)* | *(optional)* `<long-lived-token>` | Optional Home Assistant token; stays strictly on Mac |
+| `HA_VACUUM_ENTITY` | *(unset)* | *(optional)* `vacuum.robot` | One approved vacuum, independent of lighting |
 | `HA_SCENE_ENTITY` | *(unset)* | *(optional)* `scene.kitchen_evening` | Allowlisted Home Assistant scene entity ID |
 | `HA_SCENE_NAME` | *(unset)* | *(optional)* `Kitchen Evening` | Friendly name exposed to the model |
 | `JARVIS_BACKUP_DIR` | *(not needed)* | e.g. `/Users/<user>/Library/Mobile Documents/com~apple~CloudDocs/jarvis-backups` | Protected off-Mac or synced backup directory |
 | `JARVIS_BACKUP_RETENTION_DAYS` | *(not needed)* | `30` | Days to retain nightly backups (`0` disables pruning) |
 
-### Running Dev Profile Locally (Safe for Testing)
+### Cleaning
+
+Jarvis runs without Home Assistant. The current Cleaning panel needs an existing Home Assistant vacuum entity. Set `HA_URL` to the WebSocket URL ending in `/api/websocket`, `HA_TOKEN` to the hub token and `HA_VACUUM_ENTITY` to the entity ID. The vacuum adapter derives its REST URL from the same host. Prefer `wss://` for encrypted transport. Restart Jarvis and check the reported state from a paired phone. Remove the entity setting and restart to disable it.
+
+The controller refreshes status every 15 seconds. Only a hub that reports battery level on its vacuum entity will show a percentage. An accepted command means the hub received it. Check observed state before sending another command if the outcome is uncertain. Start covers the whole home or resumes a paused job. Room selection, cleaning schedules and maps are unavailable.
+
+- Paired controllers can read `GET /api/vacuum` and use `POST /api/commands`. Use the same request ID only for retries of the same action from the same controller. The Mac display receives no vacuum data.
+- For example, a dock request has the body `{"operation":"vacuum.command","request_id":"unique-id","args":{"action":"dock"}}`. Allowed actions are `start`, `pause` and `dock`. Never include account details or entity IDs.
+- Try “Vacuum status” first. “Start the vacuum”, “Pause the vacuum” and “Dock the vacuum” operate the actual device when configured, including in the dev profile.
+
+### Ecovacs discovery
+
+Run `uv run ops/scripts/ecovacs-discover.py` from the repository in a private terminal. Use the account country and enter the password and any emailed code only at the prompts. Stay in the same process while waiting for the code. The script stores a random client ID in `~/.config/jarvis/ecovacs-client-id` and prints device classes. It does not save passwords, codes or access tokens, register a vacuum in Jarvis, or send cleaning commands.
+
+The script pins a [proposed upstream login change](https://github.com/DeebotUniverse/client.py/pull/2114) because the released client returned error 0003 when requesting verification. First use may compile Rust dependencies. Run `uv run ops/scripts/test_ecovacs.py` to check the mocked flow without signing in. A recognized class indicates an available device profile. Verify real capabilities before relying on that profile.
+
+### Running Dev Profile Locally
+
+Unset the Home Assistant variables for a device-free test.
 ```bash
 JARVIS_PROFILE=dev \
 JARVIS_DATA_DIR=/tmp/jarvis-dev \
