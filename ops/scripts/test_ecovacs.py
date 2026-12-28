@@ -56,6 +56,46 @@ class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
             await script["compare_profiles"](client)
         self.assertEqual(output.getvalue(), "Related UI classes twunby\n")
 
+    def test_map_uses_area_keys_not_room_order(self):
+        plan = SimpleNamespace(info="test", maps=[SimpleNamespace(id="floor")],
+                               rooms=[SimpleNamespace(id=4, name="Kitchen"), SimpleNamespace(id=7, name="")])
+        svg = '<svg viewBox="0 0 10 10"><g><path d="M1 1"/><path d="M6 6"/></g></svg>'
+        layout = script["room_layout"]
+        with patch.dict(layout.__globals__, decompress_base64_data=lambda _: b'[["2","7;0,0","4;0,0"]]'):
+            result = layout(plan, svg)
+            self.assertEqual([r["name"] for r in result["rooms"]], ["Room 7", "Kitchen"])
+            self.assertEqual(result["rooms"][1]["id"], 4)
+            plan.rooms[0].id = 9
+            with self.assertRaises(ValueError):
+                layout(plan, svg)
+
+    async def test_clean_sends_one_free_clean_to_the_selected_id(self):
+        layout = {"revision": "abc", "rooms": [{"id": 4, "name": "Kitchen"}]}
+        selection = {"room_id": 4, "revision": "abc"}
+        auth = SimpleNamespace(authenticate=AsyncMock(return_value=SimpleNamespace(user_id="user")),
+                               post_authenticated=AsyncMock(return_value={
+                                   "ret": "ok", "resp": {"body": {"code": 0, "msg": "ok"}}
+                               }))
+        ctl = script["RoomControl"](auth, {"class": "sxbjy2", "did": "private", "resource": "robot"}, layout)
+        fetch = AsyncMock(return_value=(None, None))
+        status = AsyncMock(return_value={"state": "docked"})
+        with patch.dict(ctl.clean.__globals__, fetch_map=fetch, room_layout=lambda *_: layout, read_status=status):
+            self.assertEqual(await ctl.clean(dict(selection, room_id=5)), "stale")
+            self.assertEqual(await ctl.clean(dict(selection, revision="old")), "stale")
+            fetch.assert_not_called()
+            status.return_value={"state": "cleaning"}
+            self.assertEqual(await ctl.clean(selection), "busy")
+            auth.post_authenticated.assert_not_called()
+            status.return_value={"state": "docked"}
+            self.assertEqual(await ctl.clean(selection), "accepted")
+            self.assertEqual(await ctl.clean(selection), "busy")
+        auth.post_authenticated.assert_awaited_once()
+        payload = auth.post_authenticated.await_args.args[1]
+        self.assertEqual(payload["cmdName"], "clean_V2")
+        self.assertEqual(payload["payload"]["body"]["data"], {
+            "act": "start", "content": {"type": "freeClean", "value": "1,4"}
+        })
+
     def test_publish_only_exports_readings_and_replaces_previous_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "status.json"

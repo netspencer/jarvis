@@ -6,7 +6,10 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
+import os
+import xml.etree.ElementTree as ET
 import logging
 import tempfile
 import time
@@ -29,6 +32,9 @@ from deebot_client.commands.json.map import GetCachedMapInfo, GetMapInfoV2, GetM
 from deebot_client.events import AvailabilityEvent, BatteryEvent, StateEvent, RoomsEvent
 from deebot_client.events.map import CachedMapInfoEvent, MapInfoEvent
 from deebot_client.rs.map import MapData
+from deebot_client.rs.util import decompress_base64_data
+from deebot_client.commands.json.clean import CleanAreaV2
+from deebot_client.models import CleanMode
 from deebot_client.events.station import StationEvent
 from deebot_client.exceptions import (
     AuthenticationError, DeviceVerificationRequiredError,
@@ -91,11 +97,16 @@ class Readings:
         self.robot = None
         self.station = None
         self.offline = False
+        self.last_state = None
+
+    def get_last_event(self, event_type):
+        return self.last_state if event_type is StateEvent else None
 
     def notify(self, event):
         if isinstance(event, BatteryEvent) and type(event.value) is int and 0 <= event.value <= 100:
             self.battery = event.value
         elif isinstance(event, StateEvent):
+            self.last_state = event
             self.robot = event.state.name.lower()
         elif isinstance(event, StationEvent):
             self.station = event.state.name.lower()
@@ -161,7 +172,7 @@ class FloorPlan:
     def __init__(self):
         self.maps = []
         self.info = None
-        self.room_count = None
+        self.rooms = []
 
     def notify(self, event):
         if isinstance(event, CachedMapInfoEvent):
@@ -169,12 +180,29 @@ class FloorPlan:
         elif isinstance(event, MapInfoEvent) and event.map_id == self.maps[0].id:
             self.info = event.info
         elif isinstance(event, RoomsEvent) and event.map_id == self.maps[0].id:
-            self.room_count = len(event.rooms)
+            self.rooms = event.rooms
 
 
-async def read_map(auth, device, target):
+def room_layout(plan, svg):
+    # Room layer entries start with the real area ID. SVG color indices repeat.
+    layers = json.loads(decompress_base64_data(plan.info))
+    layer, = [row for row in layers if row and row[0] == "2"]
+    entries = [entry for entry in layer[1:] if entry]
+    ids = [int(entry.split(";", 1)[0]) for entry in entries]
+    names = {room.id: (room.name or "").strip() for room in plan.rooms}
+    root = ET.fromstring(svg)
+    paths = list(root[0])
+    if (not ids or len(set(ids)) != len(ids) or len(ids) != len(plan.rooms)
+            or set(ids) != set(names) or len(paths) != len(ids)):
+        raise ValueError("Room identities do not match geometry")
+    rooms = [{"id": key, "name": names[key] or f"Room {key}", "path": path.attrib["d"]}
+             for key, path in zip(ids, paths, strict=True)]
+    revision = hashlib.sha256(json.dumps([plan.maps[0].id, rooms]).encode()).hexdigest()
+    return {"revision": revision, "rooms": rooms, "viewBox": root.attrib["viewBox"]}
+
+
+async def fetch_map(auth, device):
     plan = FloorPlan()
-    target.unlink(missing_ok=True)
     await GetCachedMapInfo().execute(auth, device, plan)
     if len(plan.maps) != 1:
         print("No unique active map available.", flush=True)
@@ -182,18 +210,97 @@ async def read_map(auth, device, target):
     active = plan.maps[0]
     await GetMapInfoV2(active.id).execute(auth, device, plan)
     await GetMapSetV2(active.id).execute(auth, device, plan)
-    print("Room count", plan.room_count if plan.room_count is not None else "unknown", flush=True)
     if plan.info:
         data = MapData()
         data.map_info.set(plan.info)
         svg = data.generate_svg([], [], active.angle)
         if svg:
-            with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as file:
-                file.write(svg)
-            Path(file.name).replace(target)
-            print("Active floor plan rendered.", flush=True)
-            return
-    print("Map outline unavailable.", flush=True)
+            return plan, svg
+    return None
+
+
+async def read_map(auth, device, target):
+    result = await fetch_map(auth, device)
+    if not result:
+        print("Map outline unavailable.", flush=True)
+        return
+    plan, svg = result
+    with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as file:
+        file.write(svg)
+    Path(file.name).replace(target)
+    print("Room count", len(plan.rooms), "Unnamed IDs", [r.id for r in plan.rooms if not (r.name or "").strip()], flush=True)
+    try:
+        return room_layout(plan, svg)
+    except (KeyError, ValueError, TypeError):
+        print("Could not match area IDs. Room controls disabled.", flush=True)
+        layers = json.loads(decompress_base64_data(plan.info))
+        print("Area keys", [entry.split(";")[0][:20] for row in layers if row[0]=="2" for entry in row[1:] if entry], flush=True)
+        print("Room IDs", [r.id for r in plan.rooms], flush=True)
+        return None
+
+
+class RoomControl:
+    def __init__(self, auth, device, layout):
+        self.auth, self.device, self.layout = auth, device, layout
+        self.pending_until = 0
+        self.busy = False
+
+    async def clean(self, request):
+        room_id = request.get("room_id")
+        if self.busy or time.monotonic() < self.pending_until:
+            return "busy"
+        if (type(room_id) is not int or room_id < 0 or
+                request.get("revision") != self.layout["revision"] or
+                room_id not in {room["id"] for room in self.layout["rooms"]}):
+            return "stale"
+        self.busy = True
+        try:
+            fresh = await fetch_map(self.auth, self.device)
+            if not fresh:
+                return "stale"
+            self.layout = room_layout(*fresh)
+            if self.layout["revision"] != request["revision"]:
+                return "stale"
+            state = await read_status(self.auth, [self.device], quiet=True)
+            if not state or state["state"] not in ("docked", "idle"):
+                return "busy"
+            self.pending_until = time.monotonic() + 60
+            command = CleanAreaV2(CleanMode.FREE_CLEAN, [room_id], cleanings=1)
+            # Never fall back to automatic/whole-house cleaning or retry a lost reply.
+            result = await command.execute(self.auth, self.device, Readings())
+            return "accepted" if result.device_reached else "uncertain"
+        finally:
+            self.busy = False
+
+    async def handle(self, reader, writer):
+        try:
+            async with asyncio.timeout(35):
+                request = json.loads(await reader.readline())
+                if request == {"op": "rooms"}:
+                    response = self.layout
+                elif request.get("op") == "clean":
+                    response = {"result": await self.clean(request)}
+                else:
+                    response = {"result": "invalid"}
+                writer.write(json.dumps(response).encode() + b"\n")
+                await writer.drain()
+        except Exception as exc:
+            print("Room request failed", type(exc).__name__, flush=True)
+        finally:
+            writer.close()
+
+
+async def serve_rooms(auth, device, layout, path):
+    folder = path.parent
+    if folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+        raise SystemExit("Room control needs a private Jarvis configuration directory.")
+    socket_path = folder / "ecovacs-rooms.sock"
+    control = RoomControl(auth, device, layout)
+    server = await asyncio.start_unix_server(control.handle, path=socket_path, limit=2048)
+    socket_path.chmod(0o600)
+    print("Room bridge ready.", flush=True)
+    async with server:
+        await watch_status(auth, [device], path)
 
 
 async def compare_profiles(client):
@@ -214,7 +321,7 @@ async def compare_profiles(client):
         print(explain_error("catalog lookup", exc))
 
 
-async def discover(status=False, watch=None, mac=False, floor_plan=False):
+async def discover(status=False, watch=None, mac=False, floor_plan=False, rooms=False):
     country = "US" if mac else input("Account country code (e.g. US): ").strip().upper()
     if not re.fullmatch("[A-Z]{2}", country):
         raise SystemExit("Enter a two-letter country code.")
@@ -250,15 +357,18 @@ async def discover(status=False, watch=None, mac=False, floor_plan=False):
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", model):
                 model = "unknown"
             print(f"Device class {model} ({support})")
-        if floor_plan:
+        layout = None
+        if floor_plan or rooms:
             matches = [d for d, _ in rows if d.get("class") == T90S]
             if len(matches) == 1:
                 try:
                     async with asyncio.timeout(40):
-                        await read_map(auth, matches[0], Path.home() / ".config/jarvis/ecovacs-map.svg")
+                        layout = await read_map(auth, matches[0], Path.home() / ".config/jarvis/ecovacs-map.svg")
                 except Exception as exc:
                     print(explain_error("map read", exc), flush=True)
-        if watch:
+        if watch and rooms and layout:
+            await serve_rooms(auth, matches[0], layout, watch)
+        elif watch:
             await watch_status(auth, [device for device, _ in rows], watch)
         elif status:
             await read_status(auth, [device for device, _ in rows])
@@ -273,14 +383,17 @@ if __name__ == "__main__":
                         help="Read battery, charge and work state for one sxbjy2 vacuum")
     parser.add_argument("--mac", action="store_true", help="Use local macOS dialogs for a US login and request a verification code if needed")
     parser.add_argument("--map", action="store_true", help="Read the active map and render a private local SVG")
+    parser.add_argument("--rooms", action="store_true", help="Enable local room selection and one-pass cleaning with --watch")
     args = parser.parse_args()
+    if args.rooms and not args.watch:
+        parser.error("--rooms requires --watch")
     if not args.mac and not sys.stdin.isatty():
         raise SystemExit("Use an interactive terminal.")
     warnings.simplefilter("error", GetPassWarning)
     logging.disable(logging.CRITICAL)  # Library warnings can include entire device records.
     target = Path.home() / ".config/jarvis/ecovacs-status.json" if args.watch else None
     try:
-        asyncio.run(discover(args.status, target, args.mac, args.map))
+        asyncio.run(discover(args.status, target, args.mac, args.map, args.rooms))
     except KeyboardInterrupt:
         print("Stopped.")
     except Exception as exc:
