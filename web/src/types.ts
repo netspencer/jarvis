@@ -5,6 +5,7 @@ export interface ControllerAuthStatus {
   role: 'controller' | null;
   profile: 'dev' | 'live';
   cloud_voice_enabled: boolean;
+  vacuum_enabled: boolean;
   home_scene_name: string | null;
 }
 
@@ -64,7 +65,15 @@ export type OperationName =
   | 'reminders.create'
   | 'reminders.acknowledge'
   | 'reminders.cancel'
+  | 'vacuum.command'
   | 'home.activate_scene';
+
+export type RunCommand = (operation: OperationName, args: Record<string, unknown>) => Promise<OperationReceipt | null>;
+
+export interface VacuumStatus {
+  state: 'cleaning' | 'docked' | 'idle' | 'paused' | 'returning' | 'error' | 'unavailable' | 'unknown';
+  battery: number | null;
+}
 
 export type OperationStatus =
   | 'ok'

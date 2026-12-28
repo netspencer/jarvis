@@ -1251,3 +1251,24 @@ code {
   background: #2563eb;
   color: #ffffff;
 }
+
+.vacuum-state {
+  margin: 0 0 1rem;
+  font-weight: 600;
+}
+
+.vacuum-state span {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.vacuum-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+}
+
+.vacuum-actions button {
+  flex: 1 1 auto;
+  min-height: 44px;
+}

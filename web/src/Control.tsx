@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
   ControllerWebSocket,
@@ -12,6 +12,9 @@ import {
   submitAudioTurn,
   submitTextTurn,
 } from './api';
+import { Cleaning } from './Cleaning';
+import { Lighting } from './Lighting';
+import { Groceries } from './Groceries';
 import { DueRemindersBanner, RemindersSection } from './Reminders';
 import type {
   ControllerAuthStatus,
@@ -65,6 +68,8 @@ function receiptTone(status: string): 'ok' | 'warn' | 'error' {
     status === 'already_on_list' ||
     status === 'display_unavailable' ||
     status === 'display_unconfirmed' ||
+    status === 'uncertain' ||
+    status === 'accepted_unconfirmed_state' ||
     status === 'conflict'
   ) {
     return 'warn';
@@ -91,16 +96,10 @@ export const Control: React.FC = () => {
   const [revision, setRevision] = useState(0);
   const revisionRef = useRef(0);
 
-  // Direct grocery form
-  const [itemName, setItemName] = useState('');
-  const [itemQty, setItemQty] = useState('');
-  const [addingItem, setAddingItem] = useState(false);
-  const [busyItemIds, setBusyItemIds] = useState<Set<string>>(new Set());
   const [busyReminderIds, setBusyReminderIds] = useState<Set<string>>(new Set());
   const [creatingReminder, setCreatingReminder] = useState(false);
   const [displayBusy, setDisplayBusy] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
-  const [sceneBusy, setSceneBusy] = useState(false);
 
   // Voice & text turn state
   const [disclosureAck, setDisclosureAck] = useState<boolean>(readDisclosureAck);
@@ -136,6 +135,7 @@ export const Control: React.FC = () => {
             role: null,
             profile: 'dev',
             cloud_voice_enabled: false,
+            vacuum_enabled: false,
             home_scene_name: null,
           },
     );
@@ -183,6 +183,7 @@ export const Control: React.FC = () => {
           role: null,
           profile: 'dev',
           cloud_voice_enabled: false,
+          vacuum_enabled: false,
           home_scene_name: null,
         });
       })
@@ -459,33 +460,6 @@ export const Control: React.FC = () => {
     [handleUnauthorized, refreshSnapshot, wsState],
   );
 
-  const handleAddGrocery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedName = itemName.trim();
-    if (!trimmedName) return;
-    setAddingItem(true);
-    const args: Record<string, unknown> = { name: trimmedName };
-    if (itemQty.trim()) {
-      args.quantity = itemQty.trim();
-    }
-    const receipt = await runCommand('groceries.add', args);
-    setAddingItem(false);
-    if (receipt && (receipt.status === 'ok' || receipt.status === 'already_on_list')) {
-      setItemName('');
-      setItemQty('');
-    }
-  };
-
-  const handleSetChecked = async (item: GroceryItem, checked: boolean) => {
-    setBusyItemIds((prev) => new Set(prev).add(item.id));
-    await runCommand('groceries.set_checked', { id: item.id, checked });
-    setBusyItemIds((prev) => {
-      const next = new Set(prev);
-      next.delete(item.id);
-      return next;
-    });
-  };
-
   const handleUndo = async () => {
     const token = lastReceipt?.undo_token;
     if (!token) return;
@@ -538,13 +512,6 @@ export const Control: React.FC = () => {
       next.delete(id);
       return next;
     });
-  };
-
-  const handleActivateScene = async () => {
-    if (!auth?.home_scene_name) return;
-    setSceneBusy(true);
-    await runCommand('home.activate_scene', { scene_name: auth.home_scene_name });
-    setSceneBusy(false);
   };
 
   // -------------------------------------------------------------------------
@@ -736,9 +703,6 @@ export const Control: React.FC = () => {
     if (playbackRef.current?.isTurnStopped(lastTurn.turn_id)) return;
     void playbackRef.current?.playTurn(lastTurn.turn_id, lastTurn.audio_url);
   };
-
-  const openItems = useMemo(() => groceries.filter((g) => !g.checked), [groceries]);
-  const completedItems = useMemo(() => groceries.filter((g) => g.checked), [groceries]);
 
   const canStop =
     isRecording ||
@@ -1117,144 +1081,11 @@ export const Control: React.FC = () => {
           )}
         </section>
 
-        {/* Shared Grocery List (always directly usable) */}
-        <section className="card" data-testid="groceries-section">
-          <div className="section-header">
-            <h2>Shared Groceries</h2>
-            <span className="pill pill-muted" data-testid="groceries-count">
-              {openItems.length} open · rev {revision}
-            </span>
-          </div>
-
-          <form
-            className="add-grocery-form"
-            onSubmit={handleAddGrocery}
-            data-testid="grocery-add-form"
-          >
-            <input
-              type="text"
-              className="input"
-              placeholder="Add item (e.g., Coffee)"
-              value={itemName}
-              onChange={(e) => setItemName(e.target.value)}
-              disabled={addingItem}
-              aria-label="Grocery item name"
-              data-testid="grocery-name-input"
-            />
-            <input
-              type="text"
-              className="input input-qty"
-              placeholder="Qty (optional)"
-              value={itemQty}
-              onChange={(e) => setItemQty(e.target.value)}
-              disabled={addingItem}
-              aria-label="Quantity"
-              data-testid="grocery-qty-input"
-            />
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={addingItem || !itemName.trim()}
-              data-testid="grocery-add-btn"
-            >
-              {addingItem ? 'Adding…' : 'Add'}
-            </button>
-          </form>
-
-          {openItems.length === 0 ? (
-            <p className="empty-hint" data-testid="groceries-empty">
-              The grocery list is empty. Add an item above or ask Jarvis.
-            </p>
-          ) : (
-            <ul className="grocery-list" data-testid="groceries-open-list">
-              {openItems.map((item) => {
-                const busy = busyItemIds.has(item.id);
-                return (
-                  <li
-                    key={item.id}
-                    className="grocery-row"
-                    data-testid="grocery-open-item"
-                    data-item-id={item.id}
-                  >
-                    <button
-                      type="button"
-                      className="grocery-check-target"
-                      disabled={busy}
-                      onClick={() => void handleSetChecked(item, true)}
-                      aria-label={`Check off ${item.name}`}
-                      data-testid="grocery-check-btn"
-                    >
-                      <span className="checkbox-circle" aria-hidden="true" />
-                      <span className="grocery-name">{item.name}</span>
-                      {item.quantity && (
-                        <span className="grocery-qty">{item.quantity}</span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-          {completedItems.length > 0 && (
-            <div className="completed-section">
-              <h3 className="subsection-title">Completed ({completedItems.length})</h3>
-              <ul className="grocery-list grocery-list-completed" data-testid="groceries-completed-list">
-                {completedItems.map((item) => {
-                  const busy = busyItemIds.has(item.id);
-                  return (
-                    <li
-                      key={item.id}
-                      className="grocery-row grocery-row-completed"
-                      data-testid="grocery-completed-item"
-                      data-item-id={item.id}
-                    >
-                      <div className="grocery-completed-info">
-                        <span className="grocery-name-done">{item.name}</span>
-                        {item.quantity && (
-                          <span className="grocery-qty">{item.quantity}</span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        disabled={busy}
-                        onClick={() => void handleSetChecked(item, false)}
-                        data-testid="grocery-restore-btn"
-                      >
-                        Restore
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
-        </section>
-
-        {/* Optional Lighting Scene (U7 — only when configured) */}
-        {auth.home_scene_name && (
-          <section className="card home-card" data-testid="home-scene-section">
-            <div className="section-header">
-              <h2>Home Lighting</h2>
-              <span className="pill pill-info">Configured</span>
-            </div>
-            <div className="home-scene-row">
-              <p className="muted">
-                Activate the approved household scene on your Home Assistant hub.
-              </p>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={sceneBusy}
-                onClick={() => void handleActivateScene()}
-                data-testid="home-scene-btn"
-              >
-                {sceneBusy ? 'Activating…' : `Activate "${auth.home_scene_name}"`}
-              </button>
-            </div>
-          </section>
+        {auth.vacuum_enabled && (
+          <Cleaning runCommand={runCommand} onUnauthorized={handleUnauthorized} />
         )}
+        <Groceries groceries={groceries} revision={revision} runCommand={runCommand} />
+        {auth.home_scene_name && <Lighting name={auth.home_scene_name} runCommand={runCommand} />}
 
         {/* Household Reminders (U6) */}
         <RemindersSection
