@@ -39,8 +39,12 @@ priv fn display_mode() -> bool needs {std.sys.Env} {
     (std.sys.Env.arg(0) ?? "")=="display"
 }
 
+priv fn agent_mode() -> bool needs {std.sys.Env} {
+    (std.sys.Env.arg(0) ?? "")=="agent"
+}
+
 priv fn port() -> u16 needs {std.sys.Env} {
-    std.num.parse_u16(env("JARVIS_PORT")) ?? (if display_mode() {8798} else {8797})
+    std.num.parse_u16(env("JARVIS_PORT")) ?? (if agent_mode() {8799} else if display_mode() {8798} else {8797})
 }
 
 priv fn host_name() -> str needs {std.sys.Env} {
@@ -57,17 +61,18 @@ priv fn authorize_status(id:str,tv:bool) -> http.Response needs {System,std.sys.
     json(200,"{\"authenticated\":true,\"role\":\"controller\",\"device_id\":${quote(id)},\"device_name\":${quote(name)},\"vacuum_enabled\":${mapped || hub},\"vacuum_control\":$hub,\"vacuum_map\":$mapped,\"home_scene_name\":${quote(scene)}}")
 }
 
+priv fn vacuum_status() -> str needs {System,std.sys.Env} {
+    if env("JARVIS_ECOVACS_DIR").is_empty() { return ha_status() }
+    if core.text(parse(get("rooms")),"revision").is_empty() {
+        return r#"{"state":"unavailable","battery":null}"#
+    }
+    observed_status()
+}
+
 priv fn vacuum_api(path:str) -> http.Response needs {System,std.sys.Fs,std.sys.Env} {
     let dir=env("JARVIS_ECOVACS_DIR")
-    if dir.is_empty() && path=="/api/vacuum" { return json(200,ha_status()) }
+    if path=="/api/vacuum" { return json(200,vacuum_status()) }
     if dir.is_empty() { return http.Response.empty(404) }
-    if path=="/api/vacuum" {
-        let status=observed_status()
-        if core.text(parse(get("rooms")),"revision").is_empty() {
-            return json(200,r#"{"state":"unavailable","battery":null}"#)
-        }
-        return json(200,status)
-    }
     if path=="/api/vacuum/history" {
         let routes=get("history")
         return json(200,if routes.is_empty() {"[]"} else {routes})
@@ -90,12 +95,12 @@ priv fn vacuum_api(path:str) -> http.Response needs {System,std.sys.Fs,std.sys.E
     http.Response.bytes(200,move buf).with_content_type("model/gltf-binary")
 }
 
-priv fn snapshot() -> http.Response needs {System} {
-    if !begin() { return http.Response.empty(503) }
+priv fn house_snapshot() -> str needs {System} {
+    if !begin() { return "" }
     schedule()
     expire_display()
     let body="{\"revision\":${revision()},\"groceries\":${groceries(false)},\"reminders\":${reminders()},\"display\":${display_status()}}"
-    if commit() { json(200,body) } else { http.Response.empty(503) }
+    if commit() { body } else { "" }
 }
 
 priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,System} {
@@ -104,6 +109,10 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
     let tv=display_mode()
     let host=host_name()
     if (req.header("host") ?? "")!=host { return http.Response.empty(403) }
+    if agent_mode() {
+        if req.header("origin").is_some() && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }
+        return agent_api(req,path)
+    }
     if !post && req.method()!=.Get { return http.Response.empty(405) }
     if (post || req.header("origin").is_some()) && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }
     if !post {
@@ -143,7 +152,11 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
         if !revoke(id) { return http.Response.empty(503) }
         return json(200,"{}").with_header("Set-Cookie","${cookie(false)}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
     }
-    if path=="/api/snapshot" { return snapshot() }
+    if path=="/api/snapshot" {
+        let body=house_snapshot()
+        if body.is_empty() { return http.Response.empty(503) }
+        return json(200,body)
+    }
     if path.starts_with("/api/vacuum") { return vacuum_api(path) }
     if path.starts_with("/api/turns") { return turns(id,path,mime,req.body_bytes(),data) }
     if path=="/api/commands" {
@@ -178,7 +191,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
         }
         if mode == "probe" { probe()?
             return }
-        if mode != "serve" && mode != "display" {
+        if mode != "serve" && mode != "display" && mode != "agent" {
             let arg = std.sys.Env.arg(1) ?? ""
             if mode=="backup" || mode=="verify" {
                 let ready=System.readonly(database())==1 && healthy()
@@ -198,6 +211,10 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
                 return }
             defer System.close()
             match mode {
+                "grant" => {
+                    let token=grant_agent(arg,std.sys.Env.arg(2) ?? "read")
+                    std.sys.Stdio.write_out(if token.is_empty() {"Grant failed. Expected grant NAME [read|edit|control].\n"} else {"$token\n"})?
+                }
                 "pair" | "display-code" => std.sys.Stdio.write_out("${issue(arg,mode=="display-code")}\n")?
                 "devices" => std.sys.Stdio.write_out(sql("SELECT json_group_array(json_object('id',id,'name',name,'role',role,'revoked',revoked_at)) FROM devices",[]))?
                 "revoke" => std.sys.Stdio.write_out("Revoked ${revoke(arg)}\n")?
@@ -214,7 +231,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
                     }
                 }
                 "watch" => watch()?
-                _ => std.sys.Stdio.write_out("Expected serve, display, probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler, schedule, backup FILE, restore FILE or verify.\n")?
+                _ => std.sys.Stdio.write_out("Expected serve, display, agent, grant NAME [read|edit|control], probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler, schedule, backup FILE, restore FILE or verify.\n")?
             }
             return
         }

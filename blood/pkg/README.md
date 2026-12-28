@@ -5,6 +5,7 @@ These libraries are written in Blood 0.0.25. They request no capabilities and ha
 | Package | Purpose | Dependencies |
 | --- | --- | --- |
 | smarthome | Common vacuum readings, battery ranges and room eligibility | Standard library |
+| houseprotocol | Scoped tool definitions, input validation and canonical command envelopes | smarthome |
 | ecovacs | T90S Omni queries, command envelopes, work state, map geometry and signed route packets | smarthome |
 | homeassistant | Home Assistant entity validation, service requests and state decoding | smarthome |
 

@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 export PATH="$PWD/../.local/toolchain/bin:$PATH"
 if [ "$(uname -s)" = Darwin ] && command -v brew >/dev/null; then
-  export BLOOD_CC="${BLOOD_CC:-$(brew --prefix llvm)/bin/clang}"
+  export BLOOD_CC="${BLOOD_CC:-/usr/bin/clang}"
   export BLOOD_WASM_LD="${BLOOD_WASM_LD:-$(brew --prefix lld)/bin/wasm-ld}"
   export PATH="$(dirname "$BLOOD_CC"):$(dirname "$BLOOD_WASM_LD"):$PATH"
 fi
@@ -13,7 +13,7 @@ blood pkg fetch
 blood --frozen check --all-errors
 blood --frozen test
 mkdir -p bin ../.local/native
-blood --frozen build browser.open --target wasm32-unknown-unknown --emit cdylib --opt z -o public/app.wasm
+BLOOD_CC="${BLOOD_WASM_CC:-$(brew --prefix llvm)/bin/clang}" blood --frozen build browser.open --target wasm32-unknown-unknown --emit cdylib --opt z -o public/app.wasm
 
 [ -x ../web/node_modules/.bin/esbuild ] || npm ci --prefix ../web
 bundle() {
@@ -23,6 +23,7 @@ bundle host.js public/host.js
 bundle display.js public/jarvis-tv.js
 cp display.html public/display.html
 ./pack.sh
+node --test agent.test.mjs
 if [ "${1:-}" = --with-baseline ]; then
   npm --prefix ../web run build
   assets=../web/dist/assets

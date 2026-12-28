@@ -1,0 +1,88 @@
+namespace houseprotocol
+
+pub struct Tool {
+    pub name:str
+    pub description:str
+    pub scope:str = "read"
+    pub fields:Vec<str> = []
+}
+
+pub fn catalog(scope:str) -> Vec<Tool> {
+    let tools:Vec<Tool> = []
+    if scope!="read" && scope!="edit" && scope!="control" { return tools }
+    tools.push(Tool {name:"house.snapshot",description:"Read groceries, reminders and the display."})
+    tools.push(Tool {name:"vacuum.status",description:"Read the last vacuum and station state."})
+    tools.push(Tool {name:"vacuum.rooms",description:"Read the current floor revision and room names with IDs."})
+    tools.push(Tool {name:"vacuum.history",description:"Read saved vacuum routes."})
+    if scope=="read" { return tools }
+    tools.push(Tool {name:"groceries.add",scope:"edit",fields:["name","quantity"],description:"Add an item to the household list."})
+    tools.push(Tool {name:"groceries.set_checked",scope:"edit",fields:["id","checked"],description:"Set the checked state of one grocery item."})
+    tools.push(Tool {name:"groceries.undo",scope:"edit",fields:["receipt_id","item_id","expected_updated_at"],description:"Undo your last change to an item using its undo token."})
+    tools.push(Tool {name:"reminders.create",scope:"edit",fields:["title","local_datetime"],description:"Create a reminder in home local time, YYYY-MM-DDTHH:mm."})
+    tools.push(Tool {name:"reminders.cancel",scope:"edit",fields:["id"],description:"Cancel a scheduled reminder."})
+    tools.push(Tool {name:"reminders.acknowledge",scope:"edit",fields:["id"],description:"Acknowledge a due reminder."})
+    if scope=="edit" { return tools }
+    tools.push(Tool {name:"display.show_groceries",scope:"control",description:"Show groceries on the paired household display."})
+    tools.push(Tool {name:"display.dismiss",scope:"control",description:"Clear the household display."})
+    tools.push(Tool {name:"home.activate_scene",scope:"control",fields:["scene_name"],description:"Activate the configured Home Assistant scene."})
+    tools.push(Tool {name:"vacuum.clean_room",scope:"control",fields:["room_id","revision"],description:"Request one cleaning pass in an explicitly selected room on the current map. Never retry an uncertain result with a new ID."})
+    tools.push(Tool {name:"vacuum.command",scope:"control",fields:["action"],description:"Send start, pause or dock to the configured Home Assistant vacuum."})
+    tools
+}
+
+pub fn schema(t:Tool) -> str {
+    if t.scope=="read" { return r#"{"type":"object","properties":{},"additionalProperties":false}"# }
+    let props=r#""request_id":{"type":"string","minLength":1,"maxLength":100,"description":"Unique for this action. Reuse on retries."}"#
+    let required="\"request_id\""
+    for key in t.fields {
+        let kind=match key {
+            "room_id" => r#"{"type":"integer","minimum":0,"maximum":4294967295}"#
+            "checked" => r#"{"type":"boolean"}"#
+            "action" => r#"{"type":"string","enum":["start","pause","dock"]}"#
+            _ => r#"{"type":"string"}"#
+        }
+        props.push(",\"$key\":$kind")
+        if key!="quantity" { required.push(",\"$key\"") }
+    }
+    "{\"type\":\"object\",\"properties\":{$props},\"required\":[$required],\"additionalProperties\":false}"
+}
+
+// Produce stable field ordering so retries via either transport share one receipt.
+pub fn command(t:Tool,args:std.json.Value) -> str {
+    let id=smarthome.text(args,"request_id")
+    if id.trim().is_empty() || id.len()>100 || t.scope=="read" || !args.is_object() { return "" }
+    let body=""
+    let count:u64=1
+    for key in t.fields {
+        let .Some(v)=args.get_view(key) else {
+            if key=="quantity" { continue }
+            return ""
+        }
+        let valid=match key {
+            "room_id" => (v.as_u64() ?? 4294967296)<=4294967295
+            "checked" => v.is_bool()
+            "action" => match v.as_str() ?? "" { "start" | "pause" | "dock" => true, _ => false }
+            _ => v.is_str()
+        }
+        if !valid { return "" }
+        if count>1 { body.push(",") }
+        body.push("\"$key\":${v.encode()}")
+        count+=1
+    }
+    if args.len()!=count { return "" }
+    "{\"operation\":${std.json.encode(t.name)},\"request_id\":${std.json.encode(id)},\"args\":{$body}}"
+}
+
+test "scopes and typed inputs are enforced before dispatch" {
+    assert catalog("admin").len()==0
+    for t in catalog("read") { assert t.scope=="read" }
+    for t in catalog("edit") { assert t.scope!="control" }
+    for t in catalog("control") {
+        assert std.json.Value.parse(schema(t))?.is_object()
+        if t.name=="vacuum.clean_room" {
+            assert command(t,std.json.Value.parse(r#"{"request_id":"x","room_id":"4","revision":"r"}"#)?).is_empty()
+            assert command(t,std.json.Value.parse(r#"{"request_id":"x","room_id":4,"revision":"r","extra":1}"#)?).is_empty()
+            assert !command(t,std.json.Value.parse(r#"{"request_id":"x","room_id":4,"revision":"r"}"#)?).is_empty()
+        }
+    }
+}

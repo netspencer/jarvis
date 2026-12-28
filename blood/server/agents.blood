@@ -1,0 +1,145 @@
+namespace server
+
+// An agent owns receipts like a controller but has no browser session secret.
+priv fn grant_agent(name:str,scope:str) -> str needs {System} {
+    if name.trim().is_empty() || name.len()>80 || houseprotocol.catalog(scope).len()==0 || !begin() { return "" }
+    let id=uuid()
+    let token=secret()
+    let saved=sql("INSERT INTO devices(id,name,role,created_at) VALUES(?,?,'controller',?) RETURNING id",[id.clone(),"Agent ($scope) $name",now()])
+    if saved!=id || sql("INSERT INTO blood_agents VALUES(?,?,?) RETURNING device",[id.clone(),sha(token),scope.clone()])!=id {
+        let _=System.script("ROLLBACK")
+        return ""
+    }
+    if commit() { token } else { "" }
+}
+
+priv fn principal(token:str) -> std.json.Value needs {System} {
+    if token.len()!=64 { return .Null }
+    parse(sql("SELECT json_object('id',device,'scope',scope) FROM blood_agents JOIN devices ON id=device WHERE revoked_at IS NULL AND digest=?",[sha(token)]))
+}
+
+priv fn invoke(who:str,scope:str,name:str,args:std.json.Value) -> (u16,str) needs {System,std.sys.Env} {
+    if !args.is_object() { return (400,r#"{"error":"Invalid arguments"}"#) }
+    for t in houseprotocol.catalog(scope) {
+        if t.name!=name { continue }
+        if t.scope=="read" {
+            if args.len()!=0 { return (400,r#"{"error":"Unexpected arguments"}"#) }
+            match name {
+                "house.snapshot" => return (200,house_snapshot())
+                "vacuum.status" => return (200,vacuum_status())
+                "vacuum.rooms" => {
+                    let plan=parse(get("rooms"))
+                    let rooms=core.field(plan,"rooms")
+                    let list=""
+                    for i in 0..rooms.len() {
+                        let room=rooms.at(i) ?? .Null
+                        if i>0 { list.push(",") }
+                        list.push("{\"id\":${core.field(room,"id").encode()},\"name\":${quote(core.text(room,"name"))}}")
+                    }
+                    return (200,"{\"revision\":${quote(core.text(plan,"revision"))},\"rooms\":[$list]}")
+                }
+                "vacuum.history" => {
+                    let history=parse(get("history"))
+                    return (200,"{\"routes\":${if history.is_array() { history.encode() } else { "[]" }}}")
+                }
+                _ => break
+            }
+        }
+        let cmd=houseprotocol.command(t,args)
+        if cmd.is_empty() { return (400,r#"{"error":"Invalid arguments or request_id"}"#) }
+        let reply=command(who,parse(cmd))
+        if reply=="conflict" { return (409,r#"{"error":"Request ID already used for a different action"}"#) }
+        if core.text(parse(reply),"status")=="error" { return (422,reply) }
+        return (200,reply)
+    }
+    (403,r#"{"error":"Tool unavailable for this grant"}"#)
+}
+
+priv fn rpc(who:str,scope:str,version:str,input:[u8]) -> str needs {System,std.sys.Env} fails {mcp.Error} {
+    let tools:Vec<mcp.Tool>=[]
+    for t in houseprotocol.catalog(scope) {
+        let schema=mcp.Schema.parse(houseprotocol.schema(t))?
+        let ann=mcp.Tool.Annotations {read_only_hint:.Some(t.scope=="read"),destructive_hint:.Some(t.scope!="read")}
+        tools.push(mcp.Tool.new(t.name.clone(),t.description.clone(),move schema).with_annotations(move ann))
+    }
+    let catalog=mcp.Catalog.new(tools:move tools)?
+    let session=mcp.Session.new(mcp.Session.Config.new("jarvis","0.1.0"),move catalog)?
+    // Stateless Streamable HTTP. No client callbacks or session-local privileges.
+    // Reconstruct the negotiated legacy state for each independent POST.
+    let msg=std.json.Value.parse_bytes(input) ?? .Null
+    if version!="2026-07-28" && core.text(msg,"method")!="initialize" {
+        let _=session.feed("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$version\",\"capabilities\":{},\"clientInfo\":{\"name\":\"http\",\"version\":\"1\"}}}")
+        let _=session.take_outbound()
+        let _=session.feed(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+    }
+    if session.feed(input) is .Some(event) {
+        match move event {
+            .CallTool(call) => {
+                let (code,payload)=invoke(who,scope,call.name,parse(call.arguments_raw))
+                let out=if payload.is_empty() { mcp.Tool.Result.error("Unavailable") }
+                    else if code!=200 { mcp.Tool.Result.error(payload.clone()) }
+                    else { mcp.Tool.Result {content:[.Text(payload.clone())],structured:.Some(mcp.JsonObject.parse(payload)?)} }
+                let _=session.reply_tool(call.id,move out)
+            }
+            _ => ()
+        }
+    }
+    let frames=session.take_outbound()
+    if frames.len()==0 { return "" }
+    std.text.from_utf8_lossy(frames[0].bytes.view_of())
+}
+
+priv fn mcp_http(req:http.Request,who:str,scope:str,msg:std.json.Value) -> http.Response needs {System,std.sys.Env} {
+    let version=req.header("mcp-protocol-version") ?? "2025-06-18"
+    let params=core.field(msg,"params")
+    let meta=core.text(core.field(params,"_meta"),"io.modelcontextprotocol/protocolVersion")
+    let method=core.text(msg,"method")
+    let id=core.field(msg,"id").encode()
+    if version!="2025-06-18" && version!="2025-11-25" && version!="2026-07-28" {
+        return json(400,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Unsupported protocol version\",\"data\":{\"supported\":[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\"],\"requested\":${quote(version)}}}}")
+    }
+    if version=="2026-07-28" || !meta.is_empty() {
+        if meta!=version || (req.header("mcp-method") ?? "")!=method ||
+            (method=="tools/call" && (req.header("mcp-name") ?? "")!=core.text(params,"name")) {
+            return json(400,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32020,\"message\":\"Header mismatch\"}}")
+        }
+    }
+    let body=rpc(who,scope,version,req.body_bytes()) catch {mcp.Error {..} => return http.Response.empty(500)}
+    if body.is_empty() { return http.Response.empty(202) }
+    let err=core.field(core.field(parse(body),"error"),"code").encode()
+    if version=="2026-07-28" && err=="-32601" { return json(404,body) }
+    if err=="-32700" || err=="-32600" { return json(400,body) }
+    json(200,body)
+}
+
+priv fn agent_api(req:http.Request,path:str) -> http.Response needs {System,std.sys.Env} {
+    if path!="/mcp" && path!="/v1/tools" && path!="/v1/call" { return http.Response.empty(404) }
+    if (req.method()!=.Post && path!="/v1/tools") || (req.method()!=.Get && path=="/v1/tools") {
+        return http.Response.empty(405).with_header("Allow",if path=="/v1/tools" {"GET"} else {"POST"})
+    }
+    if req.body_bytes().len()>65536 { return http.Response.empty(413) }
+    let auth=req.header("authorization") ?? ""
+    if !auth.starts_with("Bearer ") { return challenge() }
+    if System.open(database())!=1 { return http.Response.empty(503) }
+    defer System.close()
+    let agent=principal(auth[7..auth.len()])
+    let who=core.text(agent,"id")
+    let scope=core.text(agent,"scope")
+    if who.is_empty() { return challenge() }
+    if path=="/v1/tools" {
+        let body=rpc(who,scope,"2025-11-25",r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#) ?? ""
+        if body.is_empty() { return http.Response.empty(503) }
+        return json(200,core.field(parse(body),"result").encode())
+    }
+    let mime=(req.header("content-type") ?? "").split(";")
+    if mime[0].trim()!="application/json" { return http.Response.empty(415) }
+    let msg=std.json.Value.parse_bytes(req.body_bytes()) ?? .Null
+    if path=="/mcp" { return mcp_http(req,who,scope,msg) }
+    let (code,payload)=invoke(who,scope,core.text(msg,"name"),core.field(msg,"arguments"))
+    if payload.is_empty() { return http.Response.empty(503) }
+    json(code,payload)
+}
+
+priv fn challenge() -> http.Response {
+    http.Response.empty(401).with_header("WWW-Authenticate","Bearer")
+}

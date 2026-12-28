@@ -10,3 +10,8 @@ CREATE TABLE IF NOT EXISTS blood_jobs (
     id TEXT PRIMARY KEY, args TEXT NOT NULL, submitted INTEGER NOT NULL,
     state TEXT NOT NULL, updated INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS blood_agents (
+    device TEXT PRIMARY KEY REFERENCES devices(id),
+    digest TEXT NOT NULL UNIQUE,
+    scope TEXT NOT NULL CHECK(scope IN ('read','edit','control'))
+);
