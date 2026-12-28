@@ -107,8 +107,14 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
     let path=std.text.from_utf8_lossy(req.path())
     let post=req.method()==.Post
     let tv=display_mode()
-    let host=host_name()
-    if (req.header("host") ?? "")!=host { return http.Response.empty(403) }
+    let host=req.header("host") ?? ""
+    let forwarded=host!=host_name()
+    if forwarded {
+        let p=std.num.parse_u16(setting("JARVIS_REX_PORT")) ?? 0
+        if p<1024 || tv || connector_mode() { return http.Response.empty(403) }
+        let expected=if agent_mode() { "127.0.0.1:$p" } else { "localhost:$p" }
+        if host!=expected { return http.Response.empty(403) }
+    }
     if agent_mode() || connector_mode() {
         if req.header("origin").is_some() && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }
         return agent_api(req,path)
@@ -143,14 +149,15 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
     if System.open(database())!=1 { return http.Response.empty(503) }
     defer System.close()
     let data:std.json.Value=if post && !audio { std.json.Value.parse_bytes(req.body_bytes()) ?? .Null } else { .Null }
-    if post && path==(if tv {"/api/display/auth"} else {"/api/auth/pair"}) { return pair(data,tv) }
-    let id=device(req,tv)
+    let cookie_name=if forwarded {"jarvis_rex_controller"} else {cookie(tv)}
+    if post && path==(if tv {"/api/display/auth"} else {"/api/auth/pair"}) { return pair(data,tv,cookie_name) }
+    let id=device(req,tv,cookie_name)
     if !post && path==(if tv {"/api/display/auth/status"} else {"/api/auth/status"}) { return authorize_status(id,tv) }
     if id.is_empty() { return http.Response.empty(401) }
     if tv && post { return display_api(id,path,data) }
     if path=="/api/auth/logout" {
         if !revoke(id) { return http.Response.empty(503) }
-        return json(200,"{}").with_header("Set-Cookie","${cookie(false)}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
+        return json(200,"{}").with_header("Set-Cookie","$cookie_name=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
     }
     if path=="/api/snapshot" {
         let body=house_snapshot()

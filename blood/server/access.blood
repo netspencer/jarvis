@@ -51,8 +51,8 @@ priv fn identify(token:str,tv:bool) -> str needs {System} {
     sql("SELECT id FROM devices WHERE session_token_hash=? AND role=? AND revoked_at IS NULL",[sha(token),role(tv)])
 }
 
-priv fn device(req:http.Request,tv:bool) -> str needs {System} {
-    let prefix = "${cookie(tv)}="
+priv fn device(req:http.Request,tv:bool,cookie_name:str) -> str needs {System} {
+    let prefix = "$cookie_name="
     for piece in (req.header("cookie") ?? "").split(";") {
         let p = piece.trim()
         if p.starts_with(prefix) { return identify(p[prefix.len()..p.len()],tv) }
@@ -64,10 +64,10 @@ priv fn revoke(id:str) -> bool needs {System} {
     sql("UPDATE devices SET revoked_at=?,session_token_hash=NULL WHERE id=? AND revoked_at IS NULL RETURNING id",[now(),id.clone()]) == id && !id.is_empty()
 }
 
-priv fn pair(data:std.json.Value,tv:bool) -> http.Response needs {System} {
+priv fn pair(data:std.json.Value,tv:bool,cookie_name:str) -> http.Response needs {System} {
     let token = redeem(core.text(data,"code"),tv)
     if token.is_empty() { return http.Response.empty(401) }
-    json(200,"{}").with_header("Set-Cookie","${cookie(tv)}=$token; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
+    json(200,"{}").with_header("Set-Cookie","$cookie_name=$token; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
 }
 
 test "single use role restricted pairing and revocation" {
