@@ -72,4 +72,28 @@ test('HTTP and MCP enforce the same grants and share command receipts', {timeout
   const reader = JSON.parse(cli('devices')).find(d=>d.name.endsWith('Reader'))
   cli('revoke',reader.id)
   assert.equal((await rpc(read,'tools/list')).status,401)
+
+  const profile = {...env,JARVIS_PORT:'19894',JARVIS_DOMAIN:'house.example',JARVIS_ISSUER:'id.example',
+    JARVIS_SUBJECT:'test-user',JARVIS_CLIENT:'test-agent'}
+  const link = () => execFileSync(bin,['link','Test connector'],{cwd,env:profile,encoding:'utf8'}).trim()
+  assert.equal(link(),'Linked.')
+  assert.match(link(),/failed/)
+  const connector = spawn(bin,['connector'],{cwd,env:profile})
+  try {
+    const [banner] = await Promise.race([once(connector.stdout,'data'),once(connector,'exit')])
+    assert.match(String(banner),/19894/)
+    const url = 'http://127.0.0.1:19894'
+    const doc = await (await fetch(url+'/.well-known/poppy.json')).json()
+    assert.equal(doc.protocol_version,'1.0')
+    const resource = await (await fetch(url+'/.well-known/oauth-protected-resource/mcp')).json()
+    assert.equal(resource.resource, doc.apis[0].url)
+    assert.equal(resource.resource,'https://house.example/mcp')
+    assert.deepEqual(resource.authorization_servers,['https://id.example'])
+    assert.equal((await fetch(url+'/v1/tools')).status,404)
+    const response = await fetch(url+'/mcp',{method:'POST',headers:{authorization:'Bearer '+control}})
+    assert.equal(response.status,401)
+    assert.match(response.headers.get('www-authenticate'),/oauth-protected-resource\/mcp/)
+  } finally {
+    if (connector.exitCode === null) connector.kill()
+  }
 })

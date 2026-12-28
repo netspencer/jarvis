@@ -1,0 +1,36 @@
+namespace server
+
+priv fn connector_mode() -> bool needs {std.sys.Env} {
+    (std.sys.Env.arg(0) ?? "")=="connector"
+}
+
+priv fn binding(host:str,issuer:str,sub:str,client:str) -> str needs {System} {
+    if !houseprotocol.domain(host) || !houseprotocol.domain(issuer) || sub.is_empty() || client.is_empty() { return "" }
+    let parts:Vec<str>=[host.clone(),issuer.clone(),sub.clone(),client.clone()]
+    "oauth:${sha(std.json.encode(parts))}"
+}
+
+priv fn oauth_principal(token:str) -> std.json.Value needs {System,std.sys.Env,std.sys.Fs} {
+    let host=setting("JARVIS_DOMAIN")
+    let issuer=setting("JARVIS_ISSUER")
+    if !houseprotocol.domain(host) || !houseprotocol.domain(issuer) || token.is_empty() || token.len()>8192 { return .Null }
+    let file=setting("JARVIS_INTROSPECTION_FILE")
+    if file.is_empty() { return .Null }
+    let basic=read_file(file).trim()
+    if basic.is_empty() || basic.contains("\n") || basic.contains("\r") { return .Null }
+    let claims=web("https://$issuer/introspect","Authorization: Basic $basic\nContent-Type: application/x-www-form-urlencoded","token=${escape(token)}&token_type_hint=access_token")
+    let digest=binding(host,issuer,core.text(claims,"sub"),core.text(claims,"client_id"))
+    if digest.is_empty() { return .Null }
+    let user=by_digest(digest)
+    let scope=houseprotocol.authorized(claims,host,issuer,core.text(user,"scope"),System.now())
+    if scope.is_empty() { return .Null }
+    parse("{\"id\":${quote(core.text(user,"id"))},\"scope\":${quote(scope)}}")
+}
+
+priv fn challenge() -> http.Response needs {std.sys.Env} {
+    let host=setting("JARVIS_DOMAIN")
+    let value=if connector_mode() && houseprotocol.domain(host) {
+        "Bearer resource_metadata=\"https://$host/.well-known/oauth-protected-resource/mcp\""
+    } else { "Bearer" }
+    http.Response.empty(401).with_header("WWW-Authenticate",value)
+}

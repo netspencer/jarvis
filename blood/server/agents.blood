@@ -2,20 +2,29 @@ namespace server
 
 // An agent owns receipts like a controller but has no browser session secret.
 priv fn grant_agent(name:str,scope:str) -> str needs {System} {
-    if name.trim().is_empty() || name.len()>80 || houseprotocol.catalog(scope).len()==0 || !begin() { return "" }
-    let id=uuid()
     let token=secret()
+    if register_agent(name,scope,sha(token)) { token } else { "" }
+}
+
+priv fn register_agent(name:str,scope:str,digest:str) -> bool needs {System} {
+    if name.trim().is_empty() || name.len()>80 || houseprotocol.catalog(scope).len()==0 || !begin() { return false }
+    let _=sql("DELETE FROM blood_agents WHERE digest=? AND device IN (SELECT id FROM devices WHERE revoked_at IS NOT NULL)",[digest.clone()])
+    let id=uuid()
     let saved=sql("INSERT INTO devices(id,name,role,created_at) VALUES(?,?,'controller',?) RETURNING id",[id.clone(),"Agent ($scope) $name",now()])
-    if saved!=id || sql("INSERT INTO blood_agents VALUES(?,?,?) RETURNING device",[id.clone(),sha(token),scope.clone()])!=id {
+    if saved!=id || sql("INSERT INTO blood_agents VALUES(?,?,?) RETURNING device",[id.clone(),digest.clone(),scope.clone()])!=id {
         let _=System.script("ROLLBACK")
-        return ""
+        return false
     }
-    if commit() { token } else { "" }
+    commit()
 }
 
 priv fn principal(token:str) -> std.json.Value needs {System} {
     if token.len()!=64 { return .Null }
-    parse(sql("SELECT json_object('id',device,'scope',scope) FROM blood_agents JOIN devices ON id=device WHERE revoked_at IS NULL AND digest=?",[sha(token)]))
+    by_digest(sha(token))
+}
+
+priv fn by_digest(digest:str) -> std.json.Value needs {System} {
+    parse(sql("SELECT json_object('id',device,'scope',scope) FROM blood_agents JOIN devices ON id=device WHERE revoked_at IS NULL AND digest=?",[digest.clone()]))
 }
 
 priv fn invoke(who:str,scope:str,name:str,args:std.json.Value) -> (u16,str) needs {System,std.sys.Env} {
@@ -112,7 +121,12 @@ priv fn mcp_http(req:http.Request,who:str,scope:str,msg:std.json.Value) -> http.
     json(200,body)
 }
 
-priv fn agent_api(req:http.Request,path:str) -> http.Response needs {System,std.sys.Env} {
+priv fn agent_api(req:http.Request,path:str) -> http.Response needs {System,std.sys.Env,std.sys.Fs} {
+    if connector_mode() && path!="/mcp" {
+        let doc=houseprotocol.discovery(setting("JARVIS_DOMAIN"),setting("JARVIS_ISSUER"),path)
+        if req.method()!=.Get || doc.is_empty() { return http.Response.empty(404) }
+        return json(200,doc)
+    }
     if path!="/mcp" && path!="/v1/tools" && path!="/v1/call" { return http.Response.empty(404) }
     if (req.method()!=.Post && path!="/v1/tools") || (req.method()!=.Get && path=="/v1/tools") {
         return http.Response.empty(405).with_header("Allow",if path=="/v1/tools" {"GET"} else {"POST"})
@@ -122,7 +136,7 @@ priv fn agent_api(req:http.Request,path:str) -> http.Response needs {System,std.
     if !auth.starts_with("Bearer ") { return challenge() }
     if System.open(database())!=1 { return http.Response.empty(503) }
     defer System.close()
-    let agent=principal(auth[7..auth.len()])
+    let agent=if connector_mode() { oauth_principal(auth[7..auth.len()]) } else { principal(auth[7..auth.len()]) }
     let who=core.text(agent,"id")
     let scope=core.text(agent,"scope")
     if who.is_empty() { return challenge() }
@@ -138,8 +152,4 @@ priv fn agent_api(req:http.Request,path:str) -> http.Response needs {System,std.
     let (code,payload)=invoke(who,scope,core.text(msg,"name"),core.field(msg,"arguments"))
     if payload.is_empty() { return http.Response.empty(503) }
     json(code,payload)
-}
-
-priv fn challenge() -> http.Response {
-    http.Response.empty(401).with_header("WWW-Authenticate","Bearer")
 }

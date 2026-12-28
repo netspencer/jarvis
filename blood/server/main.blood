@@ -44,7 +44,7 @@ priv fn agent_mode() -> bool needs {std.sys.Env} {
 }
 
 priv fn port() -> u16 needs {std.sys.Env} {
-    std.num.parse_u16(env("JARVIS_PORT")) ?? (if agent_mode() {8799} else if display_mode() {8798} else {8797})
+    std.num.parse_u16(env("JARVIS_PORT")) ?? (if connector_mode() {8800} else if agent_mode() {8799} else if display_mode() {8798} else {8797})
 }
 
 priv fn host_name() -> str needs {std.sys.Env} {
@@ -109,7 +109,7 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
     let tv=display_mode()
     let host=host_name()
     if (req.header("host") ?? "")!=host { return http.Response.empty(403) }
-    if agent_mode() {
+    if agent_mode() || connector_mode() {
         if req.header("origin").is_some() && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }
         return agent_api(req,path)
     }
@@ -191,7 +191,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
         }
         if mode == "probe" { probe()?
             return }
-        if mode != "serve" && mode != "display" && mode != "agent" {
+        if mode != "serve" && mode != "display" && mode != "agent" && mode != "connector" {
             let arg = std.sys.Env.arg(1) ?? ""
             if mode=="backup" || mode=="verify" {
                 let ready=System.readonly(database())==1 && healthy()
@@ -211,6 +211,11 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
                 return }
             defer System.close()
             match mode {
+                "link" => {
+                    let digest=binding(setting("JARVIS_DOMAIN"),setting("JARVIS_ISSUER"),setting("JARVIS_SUBJECT"),setting("JARVIS_CLIENT"))
+                    let ok=!digest.is_empty() && register_agent(arg,std.sys.Env.arg(2) ?? "read",digest)
+                    std.sys.Stdio.write_out(if ok {"Linked.\n"} else {"Link failed. Check the OAuth identity and scope.\n"})?
+                }
                 "grant" => {
                     let token=grant_agent(arg,std.sys.Env.arg(2) ?? "read")
                     std.sys.Stdio.write_out(if token.is_empty() {"Grant failed. Expected grant NAME [read|edit|control].\n"} else {"$token\n"})?
