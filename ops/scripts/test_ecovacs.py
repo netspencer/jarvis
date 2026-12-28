@@ -1,0 +1,44 @@
+"""Run using uv run --with deebot-client==18.9.0 --python 3.14 ops/scripts/test_ecovacs.py."""
+import io
+import runpy
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+script = runpy.run_path(str(Path(__file__).with_name("ecovacs-discover.py")))
+
+
+class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
+    def test_error_redaction(self):
+        exc = script["AuthenticationError"](
+            "failure code 4321 (mail limit secret@example.com) for call https://private"
+        )
+        message = script["explain_error"]("email request", exc)
+        self.assertIn("4321", message)
+        self.assertIn("Rate limited", message)
+        self.assertNotIn("secret", message)
+        self.assertNotIn("private", message)
+
+    async def test_existing_code_skips_login_and_send(self):
+        discover = script["discover"]
+        devices = SimpleNamespace(mqtt=[], xmpp=[], not_supported=[{"class": "abc123", "did": "private"}])
+        with (
+            patch.dict(discover.__globals__, client_id=lambda: "0"*32, getpass=lambda _: "test"),
+            patch("builtins.input", side_effect=["us", "test@example.com"]),
+            patch.object(script["Authenticator"], "authenticate") as login,
+            patch.object(script["Authenticator"], "request_device_verification_code") as send,
+            patch.object(script["Authenticator"], "verify_device") as verify,
+            patch.object(script["ApiClient"], "get_devices", return_value=devices),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            await discover(existing_code=True)
+        login.assert_not_called()
+        send.assert_not_called()
+        verify.assert_awaited_once_with("test")
+        self.assertEqual(output.getvalue(), "Device class abc123 (unrecognized)\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
