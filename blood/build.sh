@@ -8,11 +8,13 @@ if [ "$(uname -s)" = Darwin ] && command -v brew >/dev/null; then
   export PATH="$(dirname "$BLOOD_CC"):$(dirname "$BLOOD_WASM_LD"):$PATH"
 fi
 blood --version | grep -F 'blood 0.0.25 ' || { echo 'Install Blood 0.0.25 first.' >&2; exit 1; }
-blood --frozen pkg fetch
+# First populate Blood's local provenance receipts from package.lock.
+blood pkg fetch
 blood --frozen check --all-errors
 blood --frozen test
 mkdir -p bin
-blood --frozen build server.main -o bin/jarvis
+blood --frozen build server.main -o bin/jarvis.next
+mv bin/jarvis.next bin/jarvis
 blood --frozen build browser.open --target wasm32-unknown-unknown --emit cdylib --opt z -o public/app.wasm
 
 [ -x ../web/node_modules/.bin/esbuild ] || npm ci --prefix ../web

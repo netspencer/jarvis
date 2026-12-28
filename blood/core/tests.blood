@@ -1,0 +1,36 @@
+namespace core
+
+test "only one confirmed room request survives a double tap" {
+    let a = App {paired:true, vacuum:true}
+    let state = std.json.Value.parse(r#"{"state":"docked","tracking":{"revision":"abc","dock":[7,2]}}"#)?
+    let rooms = std.json.Value.parse(r#"{"revision":"abc","rooms":[{"id":5,"name":"Room"}]}"#)?
+    let _ = update(mut a,Event {kind:"/api/vacuum",data:state})
+    let _ = update(mut a,Event {kind:"/api/vacuum/rooms",data:rooms})
+    assert a.dock.len() == 2
+    let preview = update(mut a,Event {kind:"room",value:"5"})
+    assert preview.post.is_empty()
+    let first = update(mut a,Event {kind:"clean",uuid:"one",now:20})
+    let again = update(mut a,Event {kind:"clean",uuid:"two",now:21})
+    assert first.post == "/api/commands" && again.post.is_empty()
+    let args = field(std.json.Value.parse(first.body)?,"args")
+    assert num(args,"room_id") == 5 && text(args,"revision") == "abc"
+}
+
+test "changing the map clears selection and drops old positions" {
+    let a = App {paired:true, vacuum:true,revision:"old",selected:"3",replay:true}
+    let rooms = std.json.Value.parse(r#"{"revision":"new","rooms":[{"id":3}]}"#)?
+    let _ = update(mut a,Event {kind:"/api/vacuum/rooms",data:rooms})
+    assert a.selected.is_empty() && !a.replay
+    let state = std.json.Value.parse(r#"{"state":"docked","tracking":{"revision":"old","robot":[4,6]}}"#)?
+    let _ = update(mut a,Event {kind:"/api/vacuum",data:state})
+    assert !a.robot.is_array()
+    let confirm = update(mut a,Event {kind:"clean",uuid:"three"})
+    assert confirm.post.is_empty()
+}
+
+test "a canceled turn cannot release a newer request" {
+    let a = App {paired:true,busy:true,turn:"new"}
+    let old = std.json.Value.parse(r#"{"turn":"old"}"#)?
+    let _ = update(mut a,Event {kind:"fail",value:"/api/turns",data:old})
+    assert a.busy
+}

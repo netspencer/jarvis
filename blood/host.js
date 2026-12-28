@@ -100,10 +100,10 @@ function send(kind, value = '', data = {}) {
   if (!view.playing && tick) {clearInterval(tick); tick = undefined}
   for (const path of view.reads) transport(path)
   const payload=media(view)
-  if (view.post) transport(view.post,payload || view.body,kind)
+  if (view.post) transport(view.post,payload || view.body,kind,view.turn)
 }
 
-async function transport(path, body, form) {
+async function transport(path, body, form, turn) {
   const version = session
   const key = version + path
   if (!body && pending.has(key)) return
@@ -118,7 +118,7 @@ async function transport(path, body, form) {
     const raw = await response.text()
     data = raw ? JSON.parse(raw) : {}
   } catch {
-    if (version===session) send('fail',path)
+    if (version===session) send('fail',path,{turn})
     return
   } finally {pending.delete(key)}
   if (version!==session) return

@@ -126,6 +126,7 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
         return
     }
     if e.kind == "fail" {
+        if e.value == "/api/turns" && text(e.data,"turn") != a.turn { return }
         if e.value == "/api/vacuum" { readings(mut a,e,mut f)
             header(a,mut f)
             choices(a,mut f)
@@ -172,6 +173,10 @@ pub fn transition(mut a: App, e: Event, mut f: Frame) {
                 a.robot = .Null
                 a.dock = .Null
                 a.live = .Null
+                if !rev.is_empty() && text(field(a.status,"tracking"),"revision") == rev {
+                    let current = Event { kind:"/api/vacuum", data:a.status.clone(), now:e.now }
+                    readings(mut a,current,mut f)
+                }
             }
             a.layout = e.data.clone()
         }
