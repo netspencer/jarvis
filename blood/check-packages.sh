@@ -9,10 +9,13 @@ cp -R examples pkg "$tmp/"
 cd "$tmp"
 cat > workspace.blood <<'EOF'
 Workspace {
-    members: ["pkg/smarthome","pkg/houseprotocol","pkg/ecovacs","pkg/homeassistant","examples/house"]
+    members: ["pkg/smarthome","pkg/houseprotocol","pkg/ecovacs","pkg/homeassistant","examples/house","examples/appledemo","pkg/objc","pkg/foundation","pkg/eventkit","pkg/homekit","pkg/appleui"]
     toolchain: "0.0.25"
 }
 EOF
+export BLOOD_CC=/usr/bin/clang
 blood test
+blood build appledemo.main -o appledemo
+./appledemo
 blood build house.main -o house
 ./house

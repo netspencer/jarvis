@@ -1,0 +1,52 @@
+namespace appleui
+
+// Both Apple window systems use four CGFloat fields on arm64.
+@repr(C) @derive(Copy)
+pub struct Rect { pub x:f64,pub y:f64,pub w:f64,pub h:f64 }
+
+pub extern service Window {
+    fn subclass(base:foundation.Obj,name:std.ffi.CStr,extra:u64) -> foundation.Obj = "objc_allocateClassPair"
+    fn register(c:foundation.Obj) = "objc_registerClassPair"
+    fn method(c:foundation.Obj,sel:foundation.Obj,impl:u64,types:std.ffi.CStr) -> bool = "class_addMethod"
+    fn proto(name:std.ffi.CStr) -> foundation.Obj = "objc_getProtocol"
+    fn adopt(c:foundation.Obj,p:foundation.Obj) -> bool = "class_addProtocol"
+    @objc("sharedApplication") fn shared(c:foundation.Obj) -> foundation.Obj
+    @objc("setActivationPolicy:") fn activate(app:foundation.Obj,p:i64) -> bool
+    @objc("run") fn run(app:foundation.Obj)
+    @objc("terminate:") fn quit(app:foundation.Obj,sender:foundation.Obj)
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init(o:foundation.Obj,move rect:Rect,mask:u64,backing:u64,lazy:bool) -> foundation.Obj
+    @objc("contentView") fn content(o:foundation.Obj) -> foundation.Obj
+    @objc("center") fn center(o:foundation.Obj)
+    @objc("makeKeyAndOrderFront:") fn front(o:foundation.Obj,sender:foundation.Obj)
+    @objc("setTitle:") fn title(o:foundation.Obj,title:foundation.Obj)
+    @objc("setStringValue:") fn string(o:foundation.Obj,title:foundation.Obj)
+    @objc("stringValue") fn value(o:foundation.Obj) -> foundation.Obj
+    @objc("wrappingLabelWithString:") fn label(c:foundation.Obj,t:foundation.Obj) -> foundation.Obj
+    @objc("buttonWithTitle:target:action:") fn button(c:foundation.Obj,t:foundation.Obj,d:foundation.Obj,sel:foundation.Obj) -> foundation.Obj
+    @objc("generalPasteboard") fn pasteboard(c:foundation.Obj) -> foundation.Obj
+    @objc("stringForType:") fn paste(o:foundation.Obj,ty:foundation.Obj) -> Option<foundation.Obj>
+    @objc("setPlaceholderString:") fn placeholder(o:foundation.Obj,s:foundation.Obj)
+    @objc("setFrame:") fn frame(o:foundation.Obj,move rect:Rect)
+    @objc("addSubview:") fn add(o:foundation.Obj,view:foundation.Obj)
+    @objc("setHidden:") fn hide(o:foundation.Obj,b:bool)
+    @objc("setEnabled:") fn enable(o:foundation.Obj,b:bool)
+    @objc("setTag:") fn set_tag(o:foundation.Obj,n:i64)
+    @objc("tag") fn tag(o:foundation.Obj) -> i64
+    @objc("performClick:") fn press(o:foundation.Obj,sender:foundation.Obj)
+    @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:") fn timer(c:foundation.Obj,t:f64,target:foundation.Obj,sel:foundation.Obj,info:Option<foundation.Obj>,repeat:bool) -> foundation.Obj
+    @objc("systemBackgroundColor") fn background(c:foundation.Obj) -> foundation.Obj
+    @objc("setBackgroundColor:") fn color(o:foundation.Obj,c:foundation.Obj)
+    @objc("setRootViewController:") fn root(o:foundation.Obj,vc:foundation.Obj)
+    @objc("view") fn view(vc:foundation.Obj) -> foundation.Obj
+    @objc("makeKeyAndVisible") fn show(o:foundation.Obj)
+    @objc("buttonWithType:") fn control(c:foundation.Obj,kind:i64) -> foundation.Obj
+    @objc("setTitle:forState:") fn caption(o:foundation.Obj,t:foundation.Obj,state:u64)
+    @objc("addTarget:action:forControlEvents:") fn bind(o:foundation.Obj,d:foundation.Obj,selector:foundation.Obj,events:u64)
+    @objc("setText:") fn set_text(o:foundation.Obj,t:foundation.Obj)
+    @objc("text") fn text(o:foundation.Obj) -> Option<foundation.Obj>
+    @objc("setPlaceholder:") fn hint(o:foundation.Obj,t:foundation.Obj)
+    @objc("setSecureTextEntry:") fn secure(o:foundation.Obj,b:bool)
+    @objc("setBorderStyle:") fn border(o:foundation.Obj,s:i64)
+    @objc("setMaximumNumberOfLines:") fn max_lines(o:foundation.Obj,n:i64)
+    @objc("setNumberOfLines:") fn lines(o:foundation.Obj,n:i64)
+}

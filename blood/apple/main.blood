@@ -1,80 +1,80 @@
 namespace apple
 
-priv fn install(delegate:Obj,root:Obj,home:bool) needs {Kit,Window} {
+priv fn install(delegate:foundation.Obj,root:foundation.Obj,home:bool) needs {foundation.Kit,appleui.Window} {
     let link=Link {ui:panel(home,delegate,root)}
     draw(link)
     message(link.ui,if home {"Choose the home you already use in Apple Home."}
         else {"For Google, add the account in Calendar → Settings → Accounts."})
-    put(delegate,c"jvLink",std.hot.box_new(move link))
-    let _=Window.timer(Kit.cls(c"NSTimer"),1.0,delegate,Kit.selector(c"jvTick:"),.None,true)
+    foundation.put(delegate,c"jvLink",std.hot.box_new(move link))
+    let _=appleui.Window.timer(foundation.Kit.cls(c"NSTimer"),1.0,delegate,foundation.Kit.selector(c"jvTick:"),.None,true)
 }
 
 // AppKit and UIKit target actions arrive on the main thread. Taking the
 // session out of its box prevents nested callbacks mutating it during a read.
 @c_fn("jv_action")
-pub fn action(delegate:Obj,sel:Obj,sender:Obj) {
-    provide {Kit,Window,Home,Events,std.Unsafe,std.sys.Net.Live,std.sys.Random.Live,std.sys.Clock.Live,std.sys.TlsRoots.Live,std.sys.Poll.Live,http.LiteralLookup,http.ClientFetch(http.ClientFetchConfig {allow_http:true,allow_private_ips:true})} {
-        let handle=get(delegate,c"jvLink")
+pub fn action(delegate:foundation.Obj,sel:foundation.Obj,sender:foundation.Obj) {
+    provide {foundation.Kit,appleui.Window,homekit.Home,eventkit.Events,std.Unsafe,std.sys.Net.Live,std.sys.Random.Live,std.sys.Clock.Live,std.sys.TlsRoots.Live,std.sys.Poll.Live,http.LiteralLookup,http.ClientFetch(http.ClientFetchConfig {allow_http:true,allow_private_ips:true})} {
+        let handle=foundation.get(delegate,c"jvLink")
         let .Some(link)=std.hot.try_box_take<Link>(handle) else { return }
-        if sel.raw==Kit.selector(c"jvClick:").raw { click(mut link,Window.tag(sender)) }
-        else if sel.raw==Kit.selector(c"jvTick:").raw { tick(mut link) }
+        if foundation.same(sel,foundation.Kit.selector(c"jvClick:")) { click(mut link,appleui.Window.tag(sender)) }
+        else if foundation.same(sel,foundation.Kit.selector(c"jvTick:")) { tick(mut link) }
         else {
             stop(mut link)
-            if !link.ui.home { Window.quit(Window.shared(Kit.cls(c"NSApplication")),delegate) }
+            if !link.ui.home { appleui.Window.quit(appleui.Window.shared(foundation.Kit.cls(c"NSApplication")),delegate) }
         }
         std.hot.box_put(handle,move link)
     }
 }
 
 @c_fn("jv_start")
-pub fn start(delegate:Obj,_sel:Obj,_app:Obj,_opts:Option<Obj>) -> bool {
-    provide {Kit,Window} {
-        let window=Kit.make(Kit.cls(c"UIWindow"))
-        let vc=temporary(c"UIViewController")
-        Window.root(window,vc)
-        let view=Window.view(vc)
-        Window.color(view,Window.background(Kit.cls(c"UIColor")))
-        let root=temporary(c"UIView")
-        Window.frame(root,Rect {x:24.0,y:55.0,w:500.0,h:500.0})
-        Window.add(view,root)
+pub fn start(delegate:foundation.Obj,_sel:foundation.Obj,_app:foundation.Obj,_opts:Option<foundation.Obj>) -> bool {
+    provide {foundation.Kit,appleui.Window} {
+        let window=foundation.Kit.make(foundation.Kit.cls(c"UIWindow"))
+        let vc=foundation.temporary(c"UIViewController")
+        appleui.Window.root(window,vc)
+        let view=appleui.Window.view(vc)
+        appleui.Window.color(view,appleui.Window.background(foundation.Kit.cls(c"UIColor")))
+        let root=foundation.temporary(c"UIView")
+        appleui.Window.frame(root,appleui.Rect {x:24.0,y:55.0,w:500.0,h:500.0})
+        appleui.Window.add(view,root)
         install(delegate,root,true)
-        Window.show(window)
+        appleui.Window.show(window)
         true
     }
 }
 
 pub fn main() fails {std.sys.IoError} {
-    provide {Kit,Window,Events,std.sys.Host,http.LiteralLookup,http.ClientFetch(http.ClientFetchConfig {allow_http:true,allow_private_ips:true})} {
-        let pool=Kit.pool()
-        defer Kit.drain(pool)
+    provide {foundation.Kit,appleui.Window,Callbacks,eventkit.Events,std.sys.Host,http.LiteralLookup,http.ClientFetch(http.ClientFetchConfig {allow_http:true,allow_private_ips:true})} {
+        let pool=foundation.Kit.pool()
+        defer foundation.Kit.drain(pool)
         let mode=std.sys.Env.arg(0) ?? ""
         if mode=="fixture" { fixture()?
             return }
-        let app=Window.shared(Kit.cls(c"NSApplication"))
-        let _=Window.activate(app,0)
-        let delegate=Kit.make(delegate_class(false))
-        let rect=Rect {x:0.0,y:0.0,w:500.0,h:500.0}
-        let window=Window.init(Kit.alloc(Kit.cls(c"NSWindow")),rect,7,2,false)
-        Window.title(window,ns("Jarvis Calendar"))
-        Kit.delegate(window,.Some(delegate))
-        install(delegate,Window.content(window),false)
+        let app=appleui.Window.shared(foundation.Kit.cls(c"NSApplication"))
+        let _=appleui.Window.activate(app,0)
+        let delegate=foundation.Kit.make(delegate_class(false))
+        let rect=appleui.Rect {x:0.0,y:0.0,w:500.0,h:500.0}
+        let window=appleui.Window.init(foundation.Kit.alloc(foundation.Kit.cls(c"NSWindow")),rect,7,2,false)
+        appleui.Window.title(window,foundation.ns("Jarvis Calendar"))
+        foundation.Kit.delegate(window,.Some(delegate))
+        install(delegate,appleui.Window.content(window),false)
         if mode=="smoke" {
-            let _=Events.auth(Events.store(),0)
-            let handle=get(delegate,c"jvLink")
+            let _=eventkit.Events.auth(eventkit.Events.store(),0)
+            let handle=foundation.get(delegate,c"jvLink")
             let test_link=std.hot.box_take<Link>(handle)
-            test_link.choices=[Choice {id:"mock",label:"Synthetic calendar"}]
+            test_link.choices=[foundation.Choice {id:"mock",label:"Synthetic calendar"}]
             draw(test_link)
             let choice=test_link.ui.buttons[0]
             std.hot.box_put(handle,move test_link)
-            Window.press(choice,delegate)
+            appleui.Window.press(choice,delegate)
             let updated=std.hot.box_take<Link>(handle)
             assert updated.selected.contains("mock")
             std.hot.box_put(handle,move updated)
             std.sys.Stdio.write_out("AppKit and EventKit ready.\n")?
             return
         }
-        Window.center(window)
-        Window.front(window,delegate)
-        Window.run(app)
+        appleui.Window.center(window)
+        appleui.Window.front(window,delegate)
+        appleui.Window.run(app)
     }
 }

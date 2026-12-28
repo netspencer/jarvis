@@ -1,0 +1,48 @@
+namespace eventkit
+
+pub extern service Events {
+    @objc_class("EKEventStore") fn store() -> foundation.Obj
+    @objc("authorizationStatusForEntityType:") fn auth(c:foundation.Obj,kind:i64) -> i64
+    @objc_block("once") fn completion(f: |bool,Option<foundation.Obj>| -> ()) -> objc.OnceBlock<fn(bool,Option<foundation.Obj>) -> ()>
+    @objc("requestFullAccessToEventsWithCompletion:") fn request(o:foundation.Obj,b:objc.OnceBlock<fn(bool,Option<foundation.Obj>) -> ()>)
+    @objc("calendarsForEntityType:") fn calendars(o:foundation.Obj,kind:i64) -> foundation.Obj
+    @objc("calendarIdentifier") fn identifier(o:foundation.Obj) -> foundation.Obj
+    @objc("calendarWithIdentifier:") fn lookup(o:foundation.Obj,id:foundation.Obj) -> Option<foundation.Obj>
+    @objc("source") fn source(o:foundation.Obj) -> foundation.Obj
+    @objc("title") fn title(o:foundation.Obj) -> Option<foundation.Obj>
+    @objc("currentCalendar") fn current(c:foundation.Obj) -> foundation.Obj
+    @objc("startOfDayForDate:") fn midnight(o:foundation.Obj,date:foundation.Obj) -> foundation.Obj
+    @objc("dateByAddingUnit:value:toDate:options:") fn add(o:foundation.Obj,unit:u64,n:i64,date:foundation.Obj,opts:u64) -> foundation.Obj
+    @objc("timeZone") fn zone(o:foundation.Obj) -> foundation.Obj
+    @objc("name") fn name(o:foundation.Obj) -> foundation.Obj
+    @objc("predicateForEventsWithStartDate:endDate:calendars:") fn query(o:foundation.Obj,start:foundation.Obj,end:foundation.Obj,calendars:foundation.Obj) -> foundation.Obj
+    @objc("eventsMatchingPredicate:") fn events(o:foundation.Obj,predicate:foundation.Obj) -> foundation.Obj
+    @objc("calendar") fn calendar(o:foundation.Obj) -> foundation.Obj
+    @objc("calendarItemExternalIdentifier") fn external(o:foundation.Obj) -> Option<foundation.Obj>
+    @objc("calendarItemIdentifier") fn internal_id(o:foundation.Obj) -> foundation.Obj
+    @objc("occurrenceDate") fn occurrence(o:foundation.Obj) -> Option<foundation.Obj>
+    @objc("startDate") fn start(o:foundation.Obj) -> foundation.Obj
+    @objc("endDate") fn end(o:foundation.Obj) -> foundation.Obj
+    @objc("status") fn status(o:foundation.Obj) -> i64
+    @objc("isAllDay") fn all_day(o:foundation.Obj) -> bool
+    @objc("stringFromDate:toDate:") fn interval(o:foundation.Obj,start:foundation.Obj,end:foundation.Obj) -> foundation.Obj
+    @objc("isDate:inSameDayAsDate:") fn same(o:foundation.Obj,a:foundation.Obj,b:foundation.Obj) -> bool
+}
+
+pub fn request_calendar(store:foundation.Obj) needs {Events,foundation.Kit} {
+    // Only the main run loop observes authorization and touches the UI.
+    let b=Events.completion() { _granted,_err => () }
+    Events.request(store,b)
+    foundation.Kit.release_block(objc.consume(move b))
+}
+
+pub fn calendars(store:foundation.Obj) -> Vec<foundation.Choice> needs {foundation.Kit,Events} {
+    if Events.auth(Events.store(),0)!=3 { return [] }
+    let choices:Vec<foundation.Choice>=[]
+    let list=Events.calendars(store,0)
+    for i in 0..foundation.Kit.count(list) {
+        let o=foundation.Kit.at(list,i)
+        choices.push(foundation.Choice {id:foundation.text(Events.identifier(o)),label:"${foundation.optional(Events.title(Events.source(o)))} · ${foundation.optional(Events.title(o))}"})
+    }
+    choices
+}

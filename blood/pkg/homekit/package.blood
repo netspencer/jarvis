@@ -1,0 +1,15 @@
+Package {
+    name: "homekit"
+    deps: [Dep { name: "objc", source: .Path { path: "../objc" }, allow_ffi: true },
+        Dep { name: "foundation", source: .Path { path: "../foundation" }, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "UUIDString", "_Block_copy", "accessories", "authorizationStatus", "characteristicType",
+            "characteristics", "containsObject:", "dlsym", "enableNotification:completionHandler:",
+            "homes", "isNotificationEnabled", "isReachable", "name", "properties",
+            "readValueWithCompletionHandler:", "release", "retain", "room", "serviceType", "services",
+            "uniqueIdentifier", "value",
+        ]
+        macos: Link { frameworks: ["Foundation"] }
+    }
+}

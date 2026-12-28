@@ -1,0 +1,18 @@
+Package {
+    name: "eventkit"
+    deps: [Dep { name: "objc", source: .Path { path: "../objc" }, allow_ffi: true },
+        Dep { name: "foundation", source: .Path { path: "../foundation" }, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "EKEventStore", "_Block_copy", "authorizationStatusForEntityType:", "calendar",
+            "calendarIdentifier", "calendarItemExternalIdentifier", "calendarItemIdentifier",
+            "calendarWithIdentifier:", "calendarsForEntityType:", "currentCalendar",
+            "dateByAddingUnit:value:toDate:options:", "endDate", "eventsMatchingPredicate:", "isAllDay",
+            "isDate:inSameDayAsDate:", "name", "occurrenceDate",
+            "predicateForEventsWithStartDate:endDate:calendars:",
+            "requestFullAccessToEventsWithCompletion:", "source", "startDate", "startOfDayForDate:",
+            "status", "stringFromDate:toDate:", "timeZone", "title",
+        ]
+        macos: Link { frameworks: ["EventKit"] }
+    }
+}

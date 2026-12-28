@@ -1,129 +1,81 @@
 namespace apple
 
-// Both Apple window systems use four CGFloat fields on arm64.
-@repr(C) @derive(Copy)
-priv struct Rect { x:f64,y:f64,w:f64,h:f64 }
-
-priv extern service Window {
-    fn subclass(base:Obj,name:std.ffi.CStr,extra:u64) -> Obj = "objc_allocateClassPair"
-    fn register(c:Obj) = "objc_registerClassPair"
-    fn method(c:Obj,sel:Obj,impl:u64,types:std.ffi.CStr) -> bool = "class_addMethod"
-    fn proto(name:std.ffi.CStr) -> Obj = "objc_getProtocol"
-    fn adopt(c:Obj,p:Obj) -> bool = "class_addProtocol"
-    @c_symbol("jv_start") fn launch_fn() -> std.ffi.CFn<fn(Obj,Obj,Obj,Option<Obj>) -> bool>
-    @c_symbol("jv_action") fn action_fn() -> std.ffi.CFn<fn(Obj,Obj,Obj) -> ()>
-    @c_symbol("jv_homes") fn homes_fn() -> std.ffi.CFn<fn(Obj,Obj,Obj) -> ()>
-    @c_symbol("jv_ring") fn ring_fn() -> std.ffi.CFn<fn(Obj,Obj,Obj,Obj,Obj) -> ()>
-    @objc("sharedApplication") fn shared(c:Obj) -> Obj
-    @objc("setActivationPolicy:") fn activate(app:Obj,p:i64) -> bool
-    @objc("run") fn run(app:Obj)
-    @objc("terminate:") fn quit(app:Obj,sender:Obj)
-    @objc("initWithContentRect:styleMask:backing:defer:") fn init(o:Obj,move rect:Rect,mask:u64,backing:u64,lazy:bool) -> Obj
-    @objc("contentView") fn content(o:Obj) -> Obj
-    @objc("center") fn center(o:Obj)
-    @objc("makeKeyAndOrderFront:") fn front(o:Obj,sender:Obj)
-    @objc("setTitle:") fn title(o:Obj,title:Obj)
-    @objc("setStringValue:") fn string(o:Obj,title:Obj)
-    @objc("stringValue") fn value(o:Obj) -> Obj
-    @objc("wrappingLabelWithString:") fn label(c:Obj,t:Obj) -> Obj
-    @objc("buttonWithTitle:target:action:") fn button(c:Obj,t:Obj,d:Obj,sel:Obj) -> Obj
-    @objc("generalPasteboard") fn pasteboard(c:Obj) -> Obj
-    @objc("stringForType:") fn paste(o:Obj,ty:Obj) -> Option<Obj>
-    @objc("setPlaceholderString:") fn placeholder(o:Obj,s:Obj)
-    @objc("setFrame:") fn frame(o:Obj,move rect:Rect)
-    @objc("addSubview:") fn add(o:Obj,view:Obj)
-    @objc("setHidden:") fn hide(o:Obj,b:bool)
-    @objc("setEnabled:") fn enable(o:Obj,b:bool)
-    @objc("setTag:") fn set_tag(o:Obj,n:i64)
-    @objc("tag") fn tag(o:Obj) -> i64
-    @objc("performClick:") fn press(o:Obj,sender:Obj)
-    @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:") fn timer(c:Obj,t:f64,target:Obj,sel:Obj,info:Option<Obj>,repeat:bool) -> Obj
-    @objc("systemBackgroundColor") fn background(c:Obj) -> Obj
-    @objc("setBackgroundColor:") fn color(o:Obj,c:Obj)
-    @objc("setRootViewController:") fn root(o:Obj,vc:Obj)
-    @objc("view") fn view(vc:Obj) -> Obj
-    @objc("makeKeyAndVisible") fn show(o:Obj)
-    @objc("buttonWithType:") fn control(c:Obj,kind:i64) -> Obj
-    @objc("setTitle:forState:") fn caption(o:Obj,t:Obj,state:u64)
-    @objc("addTarget:action:forControlEvents:") fn bind(o:Obj,d:Obj,selector:Obj,events:u64)
-    @objc("setText:") fn set_text(o:Obj,t:Obj)
-    @objc("text") fn text(o:Obj) -> Option<Obj>
-    @objc("setPlaceholder:") fn hint(o:Obj,t:Obj)
-    @objc("setSecureTextEntry:") fn secure(o:Obj,b:bool)
-    @objc("setBorderStyle:") fn border(o:Obj,s:i64)
-    @objc("setMaximumNumberOfLines:") fn max_lines(o:Obj,n:i64)
-    @objc("setNumberOfLines:") fn lines(o:Obj,n:i64)
+priv extern service Callbacks {
+    @c_symbol("jv_start") fn launch_fn() -> std.ffi.CFn<fn(foundation.Obj,foundation.Obj,foundation.Obj,Option<foundation.Obj>) -> bool>
+    @c_symbol("jv_action") fn action_fn() -> std.ffi.CFn<fn(foundation.Obj,foundation.Obj,foundation.Obj) -> ()>
+    @c_symbol("jv_homes") fn homes_fn() -> std.ffi.CFn<fn(foundation.Obj,foundation.Obj,foundation.Obj) -> ()>
+    @c_symbol("jv_ring") fn ring_fn() -> std.ffi.CFn<fn(foundation.Obj,foundation.Obj,foundation.Obj,foundation.Obj,foundation.Obj) -> ()>
 }
 
-priv fn delegate_class(home:bool) -> Obj needs {Kit,Window} {
-    let c=Window.subclass(Kit.cls(c"NSObject"),c"JarvisBloodDelegate",0)
-    let action=Window.action_fn().raw()
-    assert Window.method(c,Kit.selector(c"jvClick:"),action,c"v@:@")
-    assert Window.method(c,Kit.selector(c"jvTick:"),action,c"v@:@")
+priv fn delegate_class(home:bool) -> foundation.Obj needs {foundation.Kit,appleui.Window,Callbacks} {
+    let c=appleui.Window.subclass(foundation.Kit.cls(c"NSObject"),c"JarvisBloodDelegate",0)
+    let action=Callbacks.action_fn().raw()
+    assert appleui.Window.method(c,foundation.Kit.selector(c"jvClick:"),action,c"v@:@")
+    assert appleui.Window.method(c,foundation.Kit.selector(c"jvTick:"),action,c"v@:@")
     if home {
-        assert Window.adopt(c,Window.proto(c"UIApplicationDelegate"))
-        assert Window.adopt(c,Window.proto(c"HMHomeManagerDelegate"))
-        assert Window.adopt(c,Window.proto(c"HMAccessoryDelegate"))
-        assert Window.method(c,Kit.selector(c"application:didFinishLaunchingWithOptions:"),Window.launch_fn().raw(),c"B@:@@")
-        assert Window.method(c,Kit.selector(c"homeManagerDidUpdateHomes:"),Window.homes_fn().raw(),c"v@:@")
-        assert Window.method(c,Kit.selector(c"accessory:service:didUpdateValueForCharacteristic:"),Window.ring_fn().raw(),c"v@:@@@")
-        assert Window.method(c,Kit.selector(c"applicationWillTerminate:"),action,c"v@:@")
+        assert appleui.Window.adopt(c,appleui.Window.proto(c"UIApplicationDelegate"))
+        assert appleui.Window.adopt(c,appleui.Window.proto(c"HMHomeManagerDelegate"))
+        assert appleui.Window.adopt(c,appleui.Window.proto(c"HMAccessoryDelegate"))
+        assert appleui.Window.method(c,foundation.Kit.selector(c"application:didFinishLaunchingWithOptions:"),Callbacks.launch_fn().raw(),c"B@:@@")
+        assert appleui.Window.method(c,foundation.Kit.selector(c"homeManagerDidUpdateHomes:"),Callbacks.homes_fn().raw(),c"v@:@")
+        assert appleui.Window.method(c,foundation.Kit.selector(c"accessory:service:didUpdateValueForCharacteristic:"),Callbacks.ring_fn().raw(),c"v@:@@@")
+        assert appleui.Window.method(c,foundation.Kit.selector(c"applicationWillTerminate:"),action,c"v@:@")
     } else {
-        assert Window.method(c,Kit.selector(c"windowWillClose:"),action,c"v@:@")
+        assert appleui.Window.method(c,foundation.Kit.selector(c"windowWillClose:"),action,c"v@:@")
     }
-    Window.register(c)
+    appleui.Window.register(c)
     c
 }
 
 priv struct Panel {
-    home:bool, delegate:Obj, status:Obj, code:Obj, request:Obj, help:Vec<Obj>=[],
-    link:Obj, pages:Obj, paste:Option<Obj>=.None, buttons:Vec<Obj>=[]
+    home:bool, delegate:foundation.Obj, status:foundation.Obj, code:foundation.Obj, request:foundation.Obj, help:Vec<foundation.Obj>=[],
+    link:foundation.Obj, pages:foundation.Obj, paste:Option<foundation.Obj>=.None, buttons:Vec<foundation.Obj>=[]
 }
 
-priv fn place(root:Obj,home:bool,o:Obj,x:f64,y:f64,w:f64,h:f64) needs {Window} {
+priv fn place(root:foundation.Obj,home:bool,o:foundation.Obj,x:f64,y:f64,w:f64,h:f64) needs {appleui.Window} {
     let top=if home {y} else {500.0-y-h}
-    Window.frame(o,Rect {x:x,y:top,w:w,h:h})
-    Window.add(root,o)
+    appleui.Window.frame(o,appleui.Rect {x:x,y:top,w:w,h:h})
+    appleui.Window.add(root,o)
 }
 
-priv fn label(root:Obj,home:bool,title:str,y:f64) -> Obj needs {Kit,Window} {
-    let o=if home {temporary(c"UILabel")} else {Window.label(Kit.cls(c"NSTextField"),ns(title))}
-    if home { Window.lines(o,2)
-        Window.set_text(o,ns(title))
-    } else { Window.max_lines(o,2) }
+priv fn label(root:foundation.Obj,home:bool,title:str,y:f64) -> foundation.Obj needs {foundation.Kit,appleui.Window} {
+    let o=if home {foundation.temporary(c"UILabel")} else {appleui.Window.label(foundation.Kit.cls(c"NSTextField"),foundation.ns(title))}
+    if home { appleui.Window.lines(o,2)
+        appleui.Window.set_text(o,foundation.ns(title))
+    } else { appleui.Window.max_lines(o,2) }
     place(root,home,o,22.0,y,460.0,46.0)
     o
 }
 
-priv fn caption(home:bool,o:Obj,s:str) needs {Kit,Window} {
-    if home { Window.caption(o,ns(s),0) } else { Window.title(o,ns(s)) }
+priv fn caption(home:bool,o:foundation.Obj,s:str) needs {foundation.Kit,appleui.Window} {
+    if home { appleui.Window.caption(o,foundation.ns(s),0) } else { appleui.Window.title(o,foundation.ns(s)) }
 }
 
-priv fn button(root:Obj,home:bool,d:Obj,tag:i64,title:str,x:f64,y:f64,w:f64) -> Obj needs {Kit,Window} {
-    let sel=Kit.selector(c"jvClick:")
-    let o=if home {Window.control(Kit.cls(c"UIButton"),1)} else {Window.button(Kit.cls(c"NSButton"),ns(title),d,sel)}
+priv fn button(root:foundation.Obj,home:bool,d:foundation.Obj,tag:i64,title:str,x:f64,y:f64,w:f64) -> foundation.Obj needs {foundation.Kit,appleui.Window} {
+    let sel=foundation.Kit.selector(c"jvClick:")
+    let o=if home {appleui.Window.control(foundation.Kit.cls(c"UIButton"),1)} else {appleui.Window.button(foundation.Kit.cls(c"NSButton"),foundation.ns(title),d,sel)}
     if home {
         caption(home,o,title)
-        Window.bind(o,d,sel,64)
+        appleui.Window.bind(o,d,sel,64)
     }
-    Window.set_tag(o,tag)
+    appleui.Window.set_tag(o,tag)
     place(root,home,o,x,y,w,34.0)
     o
 }
 
-priv fn panel(home:bool,delegate:Obj,root:Obj) -> Panel needs {Kit,Window} {
+priv fn panel(home:bool,delegate:foundation.Obj,root:foundation.Obj) -> Panel needs {foundation.Kit,appleui.Window} {
     let intro=if home {"Share lock readings and doorbell events from one Apple Home. No camera access or lock commands."}
         else {"macOS requires Full Access to read events. Jarvis only reads your selection for today and tomorrow. No edits."}
     let _=label(root,home,intro,8.0)
     let request=button(root,home,delegate,1,if home {"Choose a home…"} else {"Choose calendars…"},20.0,60.0,260.0)
     let pages=button(root,home,delegate,2,"Next",296.0,60.0,184.0)
     let status=label(root,home,"",444.0)
-    let code=temporary(if home {c"UITextField"} else {c"NSSecureTextField"})
-    let hint=ns("Code from Home connections")
-    if home { Window.hint(code,hint)
-        Window.secure(code,true)
-        Window.border(code,3)
-    } else { Window.placeholder(code,hint) }
+    let code=foundation.temporary(if home {c"UITextField"} else {c"NSSecureTextField"})
+    let hint=foundation.ns("Code from Home connections")
+    if home { appleui.Window.hint(code,hint)
+        appleui.Window.secure(code,true)
+        appleui.Window.border(code,3)
+    } else { appleui.Window.placeholder(code,hint) }
     place(root,home,code,24.0,358.0,if home {452.0} else {330.0},30.0)
     let link=button(root,home,delegate,3,"Share selection with paired browser",20.0,398.0,460.0)
     let p=Panel {home:home,delegate:delegate,status:status,code:code,request:request,link:link,pages:pages}

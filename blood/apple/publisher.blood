@@ -19,7 +19,7 @@ priv fn post(port:u16,op:str,key:str,body:str) -> str needs {http.Client} {
     if valid_code(token) { token } else { "" }
 }
 
-priv fn fixture() needs { std.sys.Stdio,Kit,http.Client } fails { std.sys.IoError } {
+priv fn fixture() needs { std.sys.Stdio,foundation.Kit,http.Client } fails { std.sys.IoError } {
     {
         let input=std.bytes.Bytes.new()
         let _=std.sys.Stdio.read_in_max(mut input,80)?
@@ -27,7 +27,7 @@ priv fn fixture() needs { std.sys.Stdio,Kit,http.Client } fails { std.sys.IoErro
         let home=r#"{"kind":"home"}"#
         let key=post(19891,"claim",code,home)
         if !valid_code(key) { return }
-        let t=epoch(instant())
+        let t=foundation.epoch(foundation.instant())
         let data="{\"kind\":\"home\",\"observed\":$t,\"items\":[{\"service\":\"lock\",\"state\":\"locked\",\"name\":\"Example fixture\"}]}"
         if post(19891,"publish",key,data)!="ok" { return }
         std.sys.Stdio.write_out("Published\n")?

@@ -1,32 +1,32 @@
 namespace apple
 
 priv struct Link {
-    ui:Panel, provider:Option<Obj>=.None, choices:Vec<Choice>=[], selected:Vec<str>=[],
+    ui:Panel, provider:Option<foundation.Obj>=.None, choices:Vec<foundation.Choice>=[], selected:Vec<str>=[],
     page:u64=0, waiting:bool=false, token:str="", next:u64=0, cycle:u64=0
 }
 
-priv fn message(p:Panel,s:str) needs {Kit,Window} {
-    if p.home { Window.set_text(p.status,ns(s)) } else { Window.string(p.status,ns(s)) }
+priv fn message(p:Panel,s:str) needs {foundation.Kit,appleui.Window} {
+    if p.home { appleui.Window.set_text(p.status,foundation.ns(s)) } else { appleui.Window.string(p.status,foundation.ns(s)) }
 }
 
-priv fn draw(link:Link) needs {Kit,Window} {
+priv fn draw(link:Link) needs {foundation.Kit,appleui.Window} {
     let p=link.ui
     let active=!link.token.is_empty()
-    for note in p.help { Window.hide(note,active || !link.choices.is_empty()) }
-    Window.enable(p.request,!active)
-    Window.hide(p.code,active)
-    if p.paste is .Some(button) { Window.hide(button,active) }
-    Window.hide(p.pages,active || link.choices.len()<=7)
+    for note in p.help { appleui.Window.hide(note,active || !link.choices.is_empty()) }
+    appleui.Window.enable(p.request,!active)
+    appleui.Window.hide(p.code,active)
+    if p.paste is .Some(button) { appleui.Window.hide(button,active) }
+    appleui.Window.hide(p.pages,active || link.choices.len()<=7)
     if link.choices.len()>7 {
         caption(p.home,p.pages,"Next · ${link.page/7+1} of ${(link.choices.len()+6)/7}")
     }
     caption(p.home,p.link,if active {"Stop sharing"} else {"Share selection with paired browser"})
-    Window.enable(p.link,active || !link.selected.is_empty())
+    appleui.Window.enable(p.link,active || !link.selected.is_empty())
     for i in 0..p.buttons.len() {
         let ix=link.page+i
         let o=p.buttons[i]
         let visible=ix<link.choices.len() && !active
-        Window.hide(o,!visible)
+        appleui.Window.hide(o,!visible)
         if visible {
             let choice=link.choices[ix]
             let prefix=if link.selected.contains(choice.id) {"✓"} else {"○"}
@@ -35,26 +35,26 @@ priv fn draw(link:Link) needs {Kit,Window} {
     }
 }
 
-priv fn discover(mut link:Link) needs {Kit,Home,Events,Window} {
+priv fn discover(mut link:Link) needs {foundation.Kit,homekit.Home,eventkit.Events,appleui.Window} {
     let .Some(store)=link.provider else { return }
     if link.ui.home {
-        if (Home.auth(store) & 4)==0 {
-            if (Home.auth(store) & 1)==0 { return }
+        if (homekit.Home.auth(store) & 4)==0 {
+            if (homekit.Home.auth(store) & 1)==0 { return }
             message(link.ui,"Check Home access in Privacy & Security.")
             link.waiting=false
             return
         }
-        if get(link.ui.delegate,c"jvReady")==0 { return }
-        link.choices=homes(store)
+        if foundation.get(link.ui.delegate,c"jvReady")==0 { return }
+        link.choices=homekit.homes(store)
     } else {
-        let status=Events.auth(Events.store(),0)
+        let status=eventkit.Events.auth(eventkit.Events.store(),0)
         if status==0 { return }
         if status!=3 {
             message(link.ui,"Allow Full Access in Privacy & Security → Calendars.")
             link.waiting=false
             return
         }
-        link.choices=calendars(store)
+        link.choices=eventkit.calendars(store)
     }
     link.waiting=false
     draw(link)
@@ -67,7 +67,7 @@ priv fn body(home:bool) -> str {
     if home {r#"{"kind":"home"}"#} else {r#"{"kind":"calendar"}"#}
 }
 
-priv fn stop(mut link:Link) needs {Kit,Window,Home,http.Client,std.Unsafe} {
+priv fn stop(mut link:Link) needs {foundation.Kit,appleui.Window,homekit.Home,http.Client,std.Unsafe} {
     if link.token.is_empty() { return }
     if link.ui.home && link.provider is .Some(manager) {
         let _=inventory(manager,link.ui.delegate,link.selected[0],link.cycle,.Stop)
@@ -81,10 +81,10 @@ priv fn stop(mut link:Link) needs {Kit,Window,Home,http.Client,std.Unsafe} {
     message(link.ui,"Stopped. If Jarvis was offline, disconnect in your browser.")
 }
 
-priv fn tick(mut link:Link) needs {Kit,Window,Events,Home,http.Client,std.Unsafe} {
+priv fn tick(mut link:Link) needs {foundation.Kit,appleui.Window,eventkit.Events,homekit.Home,http.Client,std.Unsafe} {
     if link.waiting { discover(mut link)
         return }
-    let now=epoch(instant())
+    let now=foundation.epoch(foundation.instant())
     if link.token.is_empty() || now<link.next { return }
     let .Some(store)=link.provider else { return }
     let data=""
@@ -112,14 +112,14 @@ priv fn tick(mut link:Link) needs {Kit,Window,Events,Home,http.Client,std.Unsafe
     if reply=="denied" { stop(mut link)
         message(link.ui,"Disconnected. Pair again in Home connections.")
     } else if reply=="ok" {
-        message(link.ui,"Last sent at ${stamp()}. Keep this app open to sync.")
+        message(link.ui,"Last sent at ${foundation.stamp()}. Keep this app open to sync.")
     } else {
         link.next=now+10
         message(link.ui,"Couldn’t refresh. Retrying automatically.")
     }
 }
 
-priv fn click(mut link:Link,tag:i64) needs {Kit,Window,Events,Home,http.Client,std.Unsafe} {
+priv fn click(mut link:Link,tag:i64) needs {foundation.Kit,appleui.Window,eventkit.Events,homekit.Home,http.Client,std.Unsafe} {
     let home=link.ui.home
     if !link.token.is_empty() {
         if tag==3 { stop(mut link) }
@@ -133,22 +133,22 @@ priv fn click(mut link:Link,tag:i64) needs {Kit,Window,Events,Home,http.Client,s
         message(link.ui,"Waiting for permission…")
         if link.provider.is_none() {
             if home {
-                let manager=Kit.make(Kit.cls(c"HMHomeManager"))
-                Kit.delegate(manager,.Some(link.ui.delegate))
+                let manager=foundation.Kit.make(foundation.Kit.cls(c"HMHomeManager"))
+                foundation.Kit.delegate(manager,.Some(link.ui.delegate))
                 link.provider=.Some(manager)
             } else {
-                link.provider=.Some(Kit.make(Events.store()))
+                link.provider=.Some(foundation.Kit.make(eventkit.Events.store()))
             }
         }
-        if !home && Events.auth(Events.store(),0)!=3 && link.provider is .Some(store) {
-            request_calendar(store)
+        if !home && eventkit.Events.auth(eventkit.Events.store(),0)!=3 && link.provider is .Some(store) {
+            eventkit.request_calendar(store)
         }
     } else if tag==2 {
         link.page+=7
         if link.page>=link.choices.len() { link.page=0 }
     } else if tag==4 && !home {
-        let s=optional(Window.paste(Window.pasteboard(Kit.cls(c"NSPasteboard")),ns("public.utf8-plain-text")))
-        if valid_code(s.trim()) { Window.string(link.ui.code,ns(s.trim())) }
+        let s=foundation.optional(appleui.Window.paste(appleui.Window.pasteboard(foundation.Kit.cls(c"NSPasteboard")),foundation.ns("public.utf8-plain-text")))
+        if valid_code(s.trim()) { appleui.Window.string(link.ui.code,foundation.ns(s.trim())) }
         else { message(link.ui,"Copy the one-time code in Jarvis first.") }
     } else if tag>=10 {
         let ix=link.page+(tag-10).to_u64()
@@ -165,11 +165,11 @@ priv fn click(mut link:Link,tag:i64) needs {Kit,Window,Events,Home,http.Client,s
         }
         message(link.ui,"${link.selected.len()} selected. Paste the code from your paired browser.")
     } else if tag==3 && !link.selected.is_empty() {
-        let code=if home {optional(Window.text(link.ui.code))} else {text(Window.value(link.ui.code))}
+        let code=if home {foundation.optional(appleui.Window.text(link.ui.code))} else {foundation.text(appleui.Window.value(link.ui.code))}
         let key=post(8797,"claim",code.trim(),body(home))
         if !valid_code(key) { message(link.ui,"Check Jarvis and the five-minute code.")
             return }
-        if home { Window.set_text(link.ui.code,ns("")) } else { Window.string(link.ui.code,ns("")) }
+        if home { appleui.Window.set_text(link.ui.code,foundation.ns("")) } else { appleui.Window.string(link.ui.code,foundation.ns("")) }
         link.token=key.clone()
         link.next=0
         message(link.ui,"Refreshing…")

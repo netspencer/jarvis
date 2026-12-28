@@ -1,0 +1,14 @@
+namespace appledemo
+
+// No grant requests or household data. Demonstrate a downstream macOS consumer.
+pub fn main() needs {std.sys.Stdio} {
+    provide {foundation.Kit,eventkit.Events} {
+        let pool=foundation.Kit.pool()
+        defer foundation.Kit.drain(pool)
+        let _=eventkit.Events.auth(eventkit.Events.store(),0)
+        let bounds=appleui.Rect {x:0.0,y:0.0,w:200.0,h:100.0}
+        assert bounds.w>0.0 && homekit.lock_state(2)=="jammed"
+        assert foundation.text(foundation.ns("ready"))=="ready"
+        std.sys.Stdio.eprintln("Apple package consumer ready")
+    }
+}

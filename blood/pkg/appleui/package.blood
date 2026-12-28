@@ -1,0 +1,20 @@
+Package {
+    name: "appleui"
+    deps: [Dep { name: "foundation", source: .Path { path: "../foundation" }, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "addSubview:", "addTarget:action:forControlEvents:", "buttonWithTitle:target:action:",
+            "buttonWithType:", "center", "class_addMethod", "class_addProtocol", "contentView",
+            "text", "generalPasteboard", "initWithContentRect:styleMask:backing:defer:",
+            "makeKeyAndOrderFront:", "makeKeyAndVisible", "objc_allocateClassPair", "objc_getProtocol",
+            "objc_registerClassPair", "performClick:", "run",
+            "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", "setActivationPolicy:",
+            "setBackgroundColor:", "setBorderStyle:", "setEnabled:", "setFrame:", "setHidden:",
+            "setMaximumNumberOfLines:", "setNumberOfLines:", "setPlaceholder:", "setPlaceholderString:",
+            "setRootViewController:", "setSecureTextEntry:", "setStringValue:", "setTag:", "setText:",
+            "setTitle:", "setTitle:forState:", "sharedApplication", "stringForType:", "stringValue",
+            "systemBackgroundColor", "tag", "terminate:", "view", "wrappingLabelWithString:",
+        ]
+        macos: Link { frameworks: ["AppKit"] }
+    }
+}

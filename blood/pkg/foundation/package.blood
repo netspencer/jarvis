@@ -1,0 +1,15 @@
+Package {
+    name: "foundation"
+    deps: [Dep { name: "objc", source: .Path { path: "../objc" }, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "UTF8String", "_Block_copy", "_Block_release", "addObject:", "alloc", "autorelease",
+            "blockOperationWithBlock:", "count", "date", "new", "numberWithUnsignedLongLong:",
+            "objc_autoreleasePoolPop", "objc_autoreleasePoolPush", "objc_getAssociatedObject",
+            "objc_getClass", "objc_setAssociatedObject", "objectAtIndex:", "sel_registerName",
+            "setDateStyle:", "setDelegate:", "setTimeStyle:", "start", "stringFromDate:",
+            "stringWithUTF8String:", "timeIntervalSince1970", "unsignedLongLongValue",
+        ]
+        macos: Link { frameworks: ["Foundation"] }
+    }
+}

@@ -1,51 +1,5 @@
 namespace apple
 
-priv extern service Events {
-    @objc_class("EKEventStore") fn store() -> Obj
-    @objc("authorizationStatusForEntityType:") fn auth(c:Obj,kind:i64) -> i64
-    @objc_block("once") fn completion(f: |bool,Option<Obj>| -> ()) -> objc.OnceBlock<fn(bool,Option<Obj>) -> ()>
-    @objc("requestFullAccessToEventsWithCompletion:") fn request(o:Obj,b:objc.OnceBlock<fn(bool,Option<Obj>) -> ()>)
-    @objc("calendarsForEntityType:") fn calendars(o:Obj,kind:i64) -> Obj
-    @objc("calendarIdentifier") fn identifier(o:Obj) -> Obj
-    @objc("calendarWithIdentifier:") fn lookup(o:Obj,id:Obj) -> Option<Obj>
-    @objc("source") fn source(o:Obj) -> Obj
-    @objc("title") fn title(o:Obj) -> Option<Obj>
-    @objc("currentCalendar") fn current(c:Obj) -> Obj
-    @objc("startOfDayForDate:") fn midnight(o:Obj,date:Obj) -> Obj
-    @objc("dateByAddingUnit:value:toDate:options:") fn add(o:Obj,unit:u64,n:i64,date:Obj,opts:u64) -> Obj
-    @objc("timeZone") fn zone(o:Obj) -> Obj
-    @objc("name") fn name(o:Obj) -> Obj
-    @objc("predicateForEventsWithStartDate:endDate:calendars:") fn query(o:Obj,start:Obj,end:Obj,calendars:Obj) -> Obj
-    @objc("eventsMatchingPredicate:") fn events(o:Obj,predicate:Obj) -> Obj
-    @objc("calendar") fn calendar(o:Obj) -> Obj
-    @objc("calendarItemExternalIdentifier") fn external(o:Obj) -> Option<Obj>
-    @objc("calendarItemIdentifier") fn internal_id(o:Obj) -> Obj
-    @objc("occurrenceDate") fn occurrence(o:Obj) -> Option<Obj>
-    @objc("startDate") fn start(o:Obj) -> Obj
-    @objc("endDate") fn end(o:Obj) -> Obj
-    @objc("status") fn status(o:Obj) -> i64
-    @objc("isAllDay") fn all_day(o:Obj) -> bool
-    @objc("stringFromDate:toDate:") fn interval(o:Obj,start:Obj,end:Obj) -> Obj
-    @objc("isDate:inSameDayAsDate:") fn same(o:Obj,a:Obj,b:Obj) -> bool
-}
-
-priv fn request_calendar(store:Obj) needs {Events,Kit} {
-    // Only the main run loop observes authorization and touches the UI.
-    let b=Events.completion() { _granted,_err => () }
-    Events.request(store,b)
-    Kit.release_block(objc.consume(move b))
-}
-
-priv fn calendars(store:Obj) -> Vec<Choice> needs {Kit,Events} {
-    let choices:Vec<Choice>=[]
-    let list=Events.calendars(store,0)
-    for i in 0..Kit.count(list) {
-        let o=Kit.at(list,i)
-        choices.push(Choice {id:text(Events.identifier(o)),label:"${optional(Events.title(Events.source(o)))} · ${optional(Events.title(o))}"})
-    }
-    choices
-}
-
 @derive(std.Json)
 priv struct Appointment {
     name:str, day:str, time:str, allDay:bool, calendar:str, source:str,
@@ -54,43 +8,43 @@ priv struct Appointment {
 @derive(std.Json)
 priv struct Agenda {kind:str="calendar", observed:u64, zone:str, partial:bool=false, items:Vec<Appointment>=[]}
 
-priv fn calendar_data(store:Obj,selected:Vec<str>) -> str needs {Kit,Events} {
+priv fn calendar_data(store:foundation.Obj,selected:Vec<str>) -> str needs {foundation.Kit,eventkit.Events} {
     // EKAuthorizationStatusFullAccess == 3. Never pass an empty filter to EventKit.
-    if Events.auth(Events.store(),0)!=3 || selected.is_empty() { return "" }
-    let filters=temporary(c"NSMutableArray")
+    if eventkit.Events.auth(eventkit.Events.store(),0)!=3 || selected.is_empty() { return "" }
+    let filters=foundation.temporary(c"NSMutableArray")
     for id in selected {
-        let .Some(o)=Events.lookup(store,ns(id)) else { return "" }
-        Kit.append(filters,o)
+        let .Some(o)=eventkit.Events.lookup(store,foundation.ns(id)) else { return "" }
+        foundation.Kit.append(filters,o)
     }
-    let now=instant()
-    let cal=Events.current(Kit.cls(c"NSCalendar"))
-    let today=Events.midnight(cal,now)
-    let until=Events.add(cal,16,2,today,0) // NSCalendarUnitDay, including DST transitions
-    let events=Events.events(store,Events.query(store,today,until,filters))
-    let days=temporary(c"NSDateFormatter")
-    Kit.date_style(days,4)
-    let times=temporary(c"NSDateIntervalFormatter")
-    Kit.time_style(times,1)
-    let result=Agenda {observed:epoch(now),zone:text(Events.name(Events.zone(cal)))}
-    for i in 0..Kit.count(events) {
-        let event=Kit.at(events,i)
-        let c=Events.calendar(event)
-        let source=text(Events.identifier(c))
-        if !selected.contains(source) || Events.status(event)==3 { continue }
+    let now=foundation.instant()
+    let cal=eventkit.Events.current(foundation.Kit.cls(c"NSCalendar"))
+    let today=eventkit.Events.midnight(cal,now)
+    let until=eventkit.Events.add(cal,16,2,today,0) // NSCalendarUnitDay, including DST transitions
+    let events=eventkit.Events.events(store,eventkit.Events.query(store,today,until,filters))
+    let days=foundation.temporary(c"NSDateFormatter")
+    foundation.Kit.date_style(days,4)
+    let times=foundation.temporary(c"NSDateIntervalFormatter")
+    foundation.Kit.time_style(times,1)
+    let result=Agenda {observed:foundation.epoch(now),zone:foundation.text(eventkit.Events.name(eventkit.Events.zone(cal)))}
+    for i in 0..foundation.Kit.count(events) {
+        let event=foundation.Kit.at(events,i)
+        let c=eventkit.Events.calendar(event)
+        let source=foundation.text(eventkit.Events.identifier(c))
+        if !selected.contains(source) || eventkit.Events.status(event)==3 { continue }
         if result.items.len()==100 { result.partial=true
             break }
-        let start=Events.start(event)
-        let end=Events.end(event)
-        let name=optional(Events.title(event))
-        let uid=optional(Events.external(event))
-        Kit.date_style(times,if Events.same(cal,start,end) {0} else {1})
-        let day=if epoch(start)<epoch(today) {today} else {start}
+        let start=eventkit.Events.start(event)
+        let end=eventkit.Events.end(event)
+        let name=foundation.optional(eventkit.Events.title(event))
+        let uid=foundation.optional(eventkit.Events.external(event))
+        foundation.Kit.date_style(times,if eventkit.Events.same(cal,start,end) {0} else {1})
+        let day=if foundation.epoch(start)<foundation.epoch(today) {today} else {start}
         let item=Appointment {
             name:if name.trim().is_empty() {"Untitled"} else if name.len()>1024 {"Long title · see Calendar"} else {name.clone()},
-            day:text(Kit.date_string(days,day)), time:text(Events.interval(times,start,end)),
-            allDay:Events.all_day(event), calendar:optional(Events.title(c)),source:source.clone(),
-            uid:if uid.is_empty() {text(Events.internal_id(event))} else {uid.clone()},
-            instance:epoch(Events.occurrence(event) ?? start),start:epoch(start),end:epoch(end)
+            day:foundation.text(foundation.Kit.date_string(days,day)), time:foundation.text(eventkit.Events.interval(times,start,end)),
+            allDay:eventkit.Events.all_day(event), calendar:foundation.optional(eventkit.Events.title(c)),source:source.clone(),
+            uid:if uid.is_empty() {foundation.text(eventkit.Events.internal_id(event))} else {uid.clone()},
+            instance:foundation.epoch(eventkit.Events.occurrence(event) ?? start),start:foundation.epoch(start),end:foundation.epoch(end)
         }
         let pos=result.items.len()
         while pos>0 && result.items[pos-1].start>item.start { pos-=1 }

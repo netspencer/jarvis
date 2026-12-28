@@ -1,0 +1,47 @@
+namespace homekit
+
+pub extern service Home {
+    // Resolve public HomeKit NSString constants only in the Catalyst process.
+    fn symbol(handle:i64,name:std.ffi.CStr) -> Option<std.ffi.Ptr<foundation.Obj>> = "dlsym"
+    @objc("authorizationStatus") fn auth(o:foundation.Obj) -> u64
+    @objc("homes") fn homes(o:foundation.Obj) -> foundation.Obj
+    @objc("uniqueIdentifier") fn id(o:foundation.Obj) -> foundation.Obj
+    @objc("UUIDString") fn uuid(o:foundation.Obj) -> foundation.Obj
+    @objc("name") fn name(o:foundation.Obj) -> foundation.Obj
+    @objc("room") fn room(o:foundation.Obj) -> Option<foundation.Obj>
+    @objc("accessories") fn accessories(o:foundation.Obj) -> foundation.Obj
+    @objc("isReachable") fn reachable(o:foundation.Obj) -> bool
+    @objc("services") fn services(o:foundation.Obj) -> foundation.Obj
+    @objc("serviceType") fn service_type(o:foundation.Obj) -> foundation.Obj
+    @objc("characteristics") fn characteristics(o:foundation.Obj) -> foundation.Obj
+    @objc("characteristicType") fn kind(o:foundation.Obj) -> foundation.Obj
+    @objc("properties") fn properties(o:foundation.Obj) -> foundation.Obj
+    @objc("containsObject:") fn contains(o:foundation.Obj,v:foundation.Obj) -> bool
+    @objc("value") fn reading(o:foundation.Obj) -> Option<foundation.Obj>
+    @objc("isNotificationEnabled") fn enabled(o:foundation.Obj) -> bool
+    @objc("retain") fn retain(o:foundation.Obj) -> foundation.Obj
+    @objc("release") fn release(o:foundation.Obj)
+    @objc_block("once") fn result(f: |Option<foundation.Obj>| -> ()) -> objc.OnceBlock<fn(Option<foundation.Obj>) -> ()>
+    @objc("readValueWithCompletionHandler:") fn read(o:foundation.Obj,b:objc.OnceBlock<fn(Option<foundation.Obj>) -> ()>)
+    @objc("enableNotification:completionHandler:") fn subscribe(o:foundation.Obj,on:bool,b:objc.OnceBlock<fn(Option<foundation.Obj>) -> ()>)
+}
+
+pub fn home_id(o:foundation.Obj) -> str needs {foundation.Kit,Home} { foundation.text(Home.uuid(Home.id(o))) }
+pub fn homes(manager:foundation.Obj) -> Vec<foundation.Choice> needs {foundation.Kit,Home} {
+    let choices:Vec<foundation.Choice>=[]
+    let list=Home.homes(manager)
+    for i in 0..foundation.Kit.count(list) {
+        let h=foundation.Kit.at(list,i)
+        choices.push(foundation.Choice {id:home_id(h),label:foundation.text(Home.name(h))})
+    }
+    choices
+}
+
+pub fn lock_state(value:u64) -> str {
+    match value {
+        0 => "unlocked"
+        1 => "locked"
+        2 => "jammed"
+        _ => "unknown"
+    }
+}
