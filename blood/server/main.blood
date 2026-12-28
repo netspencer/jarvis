@@ -121,7 +121,7 @@ priv fn serve(req:http.Request) -> http.Response needs {std.sys.Fs,std.sys.Env,S
         return agent_api(req,path)
     }
     if !post && req.method()!=.Get { return http.Response.empty(405) }
-    if post && !tv && !forwarded && (path=="/api/source/claim" || path=="/api/source/publish") {
+    if post && !tv && !forwarded && (path=="/api/source/claim" || path=="/api/source/publish" || path=="/api/source/stop") {
         return source_api(req,path)
     }
     if (post || req.header("origin").is_some()) && (req.header("origin") ?? "")!="http://$host" { return http.Response.empty(403) }

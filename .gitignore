@@ -3,6 +3,8 @@
 /web/test-results/
 /web/playwright-report/
 .DS_Store
+xcuserdata/
+/apple/*.xcodeproj/project.xcworkspace/
 .env
 *.db
 *.db-shm

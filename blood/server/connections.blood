@@ -81,6 +81,11 @@ priv fn source_api(req:http.Request,path:str) -> http.Response needs {System,std
     if System.open(database())!=1 { return http.Response.empty(503) }
     defer System.close()
     let key=sha(auth[7..auth.len()].clone())
+    if path=="/api/source/stop" {
+        if sql("DELETE FROM blood_sources WHERE kind=? AND digest=? AND linked=1 RETURNING kind",[kind.clone(),key.clone()])!=kind { return http.Response.empty(401) }
+        System.cache(key,"",1)
+        return json(200,"{}")
+    }
     if path=="/api/source/claim" {
         let token=secret()
         if token.len()!=64 { return http.Response.empty(503) }

@@ -64,7 +64,7 @@ void jv_cache(const char *key,size_t k,const char *data,size_t n,uint32_t ttl) {
     }
     if (!ttl) {
         if (target->data && !memcmp(key,target->key,k)) save(target->data,target->n);
-    } else {
+    } else if (n || (target->data && !memcmp(key,target->key,k))) {
         clear_slot(target);
         if (n && (target->data=malloc(n))) {
             memcpy(target->key,key,k);

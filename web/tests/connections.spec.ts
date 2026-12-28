@@ -1,7 +1,32 @@
 import { expect } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { test, pairControllerPage } from './helpers/server';
+
+test('the native Mac publisher can claim, report and immediately stop sharing', async ({page,house})=>{
+  const binary=house.dir+'/fixture';
+  execFileSync('xcrun',['swiftc','-DJARVIS_TEST','-parse-as-library','Publisher.swift','tests/Fixture.swift','-o',binary],
+    {cwd:fileURLToPath(new URL('../../apple/',import.meta.url))});
+  await pairControllerPage(page,house,'Test browser');
+  await page.getByRole('button',{name:'Connect Apple Home'}).click();
+  const code=await page.getByLabel('Apple Home code').inputValue();
+  const fixture=spawn(binary);
+  const done=once(fixture,'exit');
+  try {
+    fixture.stdin.write(code+'\n');
+    const [line]=await Promise.race([once(fixture.stdout,'data'),done]);
+    expect(String(line).trim()).toBe('Published');
+    await page.reload();
+    await expect(page.locator('#feeds')).toContainText('Example fixture');
+    fixture.stdin.end('\n');
+    expect((await done)[0]).toBe(0);
+    expect((await (await page.request.get(house.home+'/api/connections')).json()).home).toBeNull();
+  } finally {
+    if (fixture.exitCode===null && !fixture.signalCode) fixture.kill();
+  }
+});
 
 test('a one-time publisher is isolated to one controller and survives neither unlink nor logout', async ({page,house,request,browser})=>{
   const url=house.home+'/api/connections';

@@ -53,6 +53,7 @@ test('Blood controller separates selection, dispatch, live position, and replay'
     }
     const replies: Record<string, unknown> = {
       'api/auth/status': {authenticated:true, vacuum_enabled:true},
+      'api/connections': {calendar:null,home:null},
       'api/vacuum/rooms': layout,
       'api/vacuum/model/abc': {asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],
         nodes:[{extras:{roomNames:{'4':'Den'}}}]},
@@ -179,6 +180,7 @@ test('a lost display acknowledgement blanks the card without retrying the action
 test('Home Assistant controls send only the selected action', async ({page,house})=>{
   const sent:unknown[]=[];
   await page.route('**/api/auth/status',route=>route.fulfill({json:{authenticated:true,vacuum_enabled:true,vacuum_control:true}}));
+  await page.route('**/api/connections',route=>route.fulfill({json:{calendar:null,home:null}}));
   await page.route('**/api/snapshot',route=>route.fulfill({json:{groceries:[],reminders:[]}}));
   await page.route('**/api/vacuum',route=>route.fulfill({json:{state:'cleaning',battery:65}}));
   await page.route('**/api/commands',route=>{

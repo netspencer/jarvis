@@ -7,6 +7,7 @@ const $ = id => document.getElementById(id)
 import { openSession } from './bridge'
 const dispatch = await openSession('/app.wasm', 'jarvis_open')
 let tick, session = 0, activeTurn
+let feedVersion = 0
 const pending = new Set(), rendered = new Map()
 let scene, loading, revision, projection, mode, bounds
 let recorder, recording, toast
@@ -106,7 +107,9 @@ function send(kind, value = '', data = {}) {
 
 async function transport(path, body, form, turn) {
   const version = session
-  const key = version + path
+  const feed = path==='/api/connections'
+  const generation = feedVersion
+  const key = version + path + (feed ? generation : '')
   if (!body && pending.has(key)) return
   pending.add(key)
   let data
@@ -127,10 +130,11 @@ async function transport(path, body, form, turn) {
       data=await next.json()
     }
   } catch {
-    if (version===session) send('fail',path,{turn})
+    if (version===session && (!feed || generation===feedVersion)) send('fail',path,{turn})
     return
   } finally {pending.delete(key)}
-  if (version!==session) return
+  if (version!==session || (feed && generation!==feedVersion)) return
+  if (path.startsWith('/api/connections/')) feedVersion++
   if (form && data.status !== 'error') {
     for (const el of document.forms) if (el.dataset.form === form) el.reset()
   }
@@ -237,4 +241,11 @@ document.addEventListener('submit',e=>{
 send('boot')
 setInterval(()=>{if (!document.hidden) send('poll')},2000)
 setInterval(()=>{if (!document.hidden) send('sync')},5500)
-document.addEventListener('visibilitychange',()=>{if (!document.hidden) {send('sync');send('poll')}})
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden) {send('sync');send('poll')}
+  else if ($('feeds')) {
+    feedVersion++
+    rendered.delete('feeds')
+    $('feeds').replaceChildren()
+  }
+})
