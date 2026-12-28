@@ -82,7 +82,9 @@ Jarvis runs as **one native Rust binary** (`~/.local/bin/jarvis`) on the always-
 
 ### Cleaning
 
-Jarvis runs without Home Assistant. The current Cleaning panel needs an existing Home Assistant vacuum entity. Set `HA_URL` to the WebSocket URL ending in `/api/websocket`, `HA_TOKEN` to the hub token and `HA_VACUUM_ENTITY` to the entity ID. The vacuum adapter derives its REST URL from the same host. Prefer `wss://` for encrypted transport. Restart Jarvis and check the reported state from a paired phone. Remove the entity setting and restart to disable it.
+Jarvis runs without Home Assistant. The Cleaning panel supports either a direct read-only T90S connection or a controllable Home Assistant vacuum. For direct readings set `JARVIS_ECOVACS_STATUS_FILE` to the absolute path of `~/.config/jarvis/ecovacs-status.json` before starting Jarvis. This takes precedence over Home Assistant vacuum control. Run `uv run ops/scripts/ecovacs-discover.py --mac --map --watch` on a US account for local Mac login prompts. The process keeps the session in memory, reads status every 30 seconds and saves a private snapshot. Readings expire after 90 seconds. The optional map is a snapshot at login, remains on disk alongside status, and is available at `GET /api/vacuum/map` only to paired controllers. Stop the watcher with Ctrl-C when running interactively.
+
+For Home Assistant, use an existing vacuum entity. Set `HA_URL` to the WebSocket URL ending in `/api/websocket`, `HA_TOKEN` to the hub token and `HA_VACUUM_ENTITY` to the entity ID. The vacuum adapter derives its REST URL from the same host. Prefer `wss://` for encrypted transport. Restart Jarvis and check the reported state from a paired phone. Remove the entity setting and restart to disable it.
 
 The controller refreshes status every 15 seconds. Only a hub that reports battery level on its vacuum entity will show a percentage. An accepted command means the hub received it. Check observed state before sending another command if the outcome is uncertain. Start covers the whole home or resumes a paused job. Room selection, cleaning schedules and maps are unavailable.
 

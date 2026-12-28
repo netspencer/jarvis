@@ -70,6 +70,7 @@ impl LogicalTool {
         name: &str,
         home_enabled: bool,
         vacuum_enabled: bool,
+        vacuum_control: bool,
     ) -> Option<Self> {
         let tool = match name.trim() {
             "groceries_list" | "groceries.list" => LogicalTool::GroceriesList,
@@ -83,7 +84,7 @@ impl LogicalTool {
             "reminders_list" | "reminders.list" => LogicalTool::RemindersList,
             "reminders_cancel" | "reminders.cancel" => LogicalTool::RemindersCancel,
             "reminders_acknowledge" | "reminders.acknowledge" => LogicalTool::RemindersAcknowledge,
-            "vacuum_command" | "vacuum.command" if vacuum_enabled => LogicalTool::VacuumCommand,
+            "vacuum_command" | "vacuum.command" if vacuum_control => LogicalTool::VacuumCommand,
             "vacuum_status" | "vacuum.status" if vacuum_enabled => LogicalTool::VacuumStatus,
             "home_activate_scene" | "home.activate_scene" if home_enabled => {
                 LogicalTool::HomeActivateScene
@@ -131,6 +132,7 @@ pub struct ToolExecutionOutput {
 pub fn available_tool_definitions(
     home_scene_name: Option<&str>,
     vacuum_enabled: bool,
+    vacuum_control: bool,
 ) -> Vec<ToolDefinition> {
     let mut defs = vec![
         ToolDefinition {
@@ -275,6 +277,8 @@ pub fn available_tool_definitions(
             description: "Read the household vacuum state and available battery level.".into(),
             parameters: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
         });
+    }
+    if vacuum_control {
         defs.push(ToolDefinition {
             name: LogicalTool::VacuumCommand.provider_name().into(),
             description: "Only on an explicit immediate request, start or resume whole-house cleaning, pause, or dock. Never use for room-specific or future requests.".into(),
@@ -358,9 +362,13 @@ pub async fn execute_tool_call(
     }
 
     let home_enabled = runtime.home_client.is_some();
-    let logical =
-        LogicalTool::from_provider_name(provider_tool_name, home_enabled, runtime.vacuum.is_some())
-            .ok_or_else(|| ToolExecError::UnknownTool(provider_tool_name.to_string()))?;
+    let logical = LogicalTool::from_provider_name(
+        provider_tool_name,
+        home_enabled,
+        runtime.vacuum.is_some(),
+        runtime.vacuum_control_enabled(),
+    )
+    .ok_or_else(|| ToolExecError::UnknownTool(provider_tool_name.to_string()))?;
 
     let args_value: serde_json::Value = if raw_arguments.trim().is_empty() {
         serde_json::json!({})
@@ -412,6 +420,9 @@ pub async fn execute_tool_call(
                         "Vacuum state is {}.",
                         format!("{:?}", s.state).to_lowercase()
                     );
+                    if let Some(station) = &s.station {
+                        text.push_str(&format!(" The station is {}.", station.label()));
+                    }
                     if let Some(battery) = s.battery {
                         text.push_str(&format!(" Battery at {battery}%."));
                     }
@@ -1106,7 +1117,7 @@ impl Tool for RigGroceriesAddTool {
     type Output = ToolExecutionOutput;
 
     async fn definition(&self, _prompt: String) -> ToolDefinition {
-        available_tool_definitions(None, false)
+        available_tool_definitions(None, false, false)
             .into_iter()
             .find(|d| d.name == Self::NAME)
             .expect("groceries_add definition exists")
@@ -1176,7 +1187,7 @@ impl Tool for RigDisplayShowGroceriesTool {
     type Output = ToolExecutionOutput;
 
     async fn definition(&self, _prompt: String) -> ToolDefinition {
-        available_tool_definitions(None, false)
+        available_tool_definitions(None, false, false)
             .into_iter()
             .find(|d| d.name == Self::NAME)
             .expect("display_show_groceries definition exists")

@@ -85,6 +85,10 @@ impl std::fmt::Debug for Household {
 }
 
 impl Household {
+    pub fn vacuum_control_enabled(&self) -> bool {
+        self.vacuum.as_ref().is_some_and(|v| v.can_command())
+    }
+
     pub async fn publish_groceries(&self, outcome: &GroceryMutationOutcome) {
         if outcome.mutated {
             self.controller_hub
@@ -270,6 +274,12 @@ pub async fn execute_vacuum(
         let Some(vacuum) = &runtime.vacuum else {
             return ("disabled".into(), "No vacuum configured.".into());
         };
+        if !vacuum.can_command() {
+            return (
+                "disabled".into(),
+                "This vacuum connection is read-only.".into(),
+            );
+        }
         let name = action.name();
         match vacuum.command(action).await {
             Outcome::Accepted => (

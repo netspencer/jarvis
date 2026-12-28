@@ -653,3 +653,58 @@ async fn vacuum_is_private_allowlisted_and_deduplicated_independently_of_lightin
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     task.abort();
 }
+
+#[tokio::test]
+async fn direct_ecovacs_snapshot_is_private_read_only_and_expires() {
+    use serde_json::{json, Value};
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("ecovacs-status.json");
+    let mut cfg = Config::for_tests(tmp.path().join("jarvis.sqlite"));
+    cfg.ecovacs_status_file = Some(path.clone());
+    let write = |at: i64| {
+        std::fs::write(&path,json!({"state":"docked","station":"drying_mop","battery":100,"observed_at":at,"unexpected":"private"}).to_string()).unwrap()
+    };
+    let now = Utc::now().timestamp();
+    write(now);
+    std::fs::write(tmp.path().join("ecovacs-map.svg"), "<svg/>").unwrap();
+    let servers = spawn_servers(cfg, Arc::new(FakeClock::new(Utc::now())))
+        .await
+        .unwrap();
+    let base = format!("http://{}", servers.control_addr);
+    let url = format!("{base}/api/vacuum");
+    let map = format!("{url}/map");
+    assert_eq!(Client::new().get(&map).send().await.unwrap().status(), 401);
+    let phone = pair_controller(&servers.state.store, servers.control_addr, "Mac").await;
+    let res = phone.get(&map).send().await.unwrap();
+    assert_eq!(res.headers()["cache-control"], "private, no-store");
+    assert_eq!(res.text().await.unwrap(), "<svg/>");
+    let status = phone
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        json!({"state":"docked","station":"drying_mop","battery":100,"observed_at":now})
+    );
+    let command=phone.post(format!("{base}/api/commands")).header(ORIGIN,&base)
+        .json(&json!({"request_id":"read-only","operation":"vacuum.command","args":{"action":"start"}}))
+        .send().await.unwrap().json::<OperationReceipt>().await.unwrap();
+    assert_eq!(command.status, "disabled");
+    let turn = phone
+        .post(format!("{base}/api/turns"))
+        .header(ORIGIN, &base)
+        .json(&json!({"turn_id":Uuid::new_v4().to_string(),"text":"Vacuum status"}))
+        .send()
+        .await
+        .unwrap()
+        .json::<TurnResponse>()
+        .await
+        .unwrap();
+    assert!(turn.response_text.contains("drying the mop"));
+    write(now - 100);
+    assert_eq!(phone.get(&url).send().await.unwrap().status(), 502);
+}

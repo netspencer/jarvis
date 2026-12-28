@@ -92,6 +92,10 @@ pub struct ServeArgs {
     #[arg(long, env = "HA_TOKEN")]
     pub ha_token: Option<String>,
 
+    /// Read-only local Ecovacs status, preferred over the Home Assistant vacuum.
+    #[arg(long, env = "JARVIS_ECOVACS_STATUS_FILE")]
+    pub ecovacs_status_file: Option<PathBuf>,
+
     /// Optional allowlisted vacuum, independent of lighting.
     #[arg(long, env = "HA_VACUUM_ENTITY")]
     pub ha_vacuum_entity: Option<String>,
@@ -244,6 +248,7 @@ pub struct Config {
     pub ha_token: Option<String>,
     pub ha_scene_entity: Option<String>,
     pub ha_vacuum_entity: Option<String>,
+    pub ecovacs_status_file: Option<PathBuf>,
     pub home_scene_name: Option<String>,
     pub anthropic_api_key: Option<String>,
     pub anthropic_model: String,
@@ -357,6 +362,7 @@ impl Config {
             ha_url,
             ha_token,
             ha_scene_entity,
+            ecovacs_status_file: args.ecovacs_status_file,
             ha_vacuum_entity: args.ha_vacuum_entity,
             home_scene_name,
             anthropic_api_key,
@@ -392,6 +398,7 @@ impl Config {
             ha_url: None,
             ha_token: None,
             ha_scene_entity: None,
+            ecovacs_status_file: None,
             ha_vacuum_entity: None,
             home_scene_name: None,
             anthropic_api_key: None,

@@ -33,6 +33,33 @@ pub struct Command {
 pub struct Status {
     pub state: State,
     pub battery: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub station: Option<Station>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Station {
+    Idle,
+    DryingMop,
+    WashingMop,
+    EmptyingDustbin,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Station {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::DryingMop => "drying the mop",
+            Self::WashingMop => "washing the mop",
+            Self::EmptyingDustbin => "emptying the dustbin",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -57,8 +84,32 @@ pub enum Outcome {
 
 #[async_trait]
 pub trait Vacuum: Send + Sync {
+    fn can_command(&self) -> bool {
+        false
+    }
     async fn status(&self) -> Option<Status>;
     async fn command(&self, action: Action) -> Outcome;
+}
+
+struct Ecovacs(std::path::PathBuf);
+
+#[async_trait]
+impl Vacuum for Ecovacs {
+    async fn status(&self) -> Option<Status> {
+        let bytes = tokio::fs::read(&self.0).await.ok()?;
+        let status: Status = serde_json::from_slice(&bytes).ok()?;
+        let age = chrono::Utc::now()
+            .timestamp()
+            .checked_sub(status.observed_at?)?;
+        if !(0..=90).contains(&age) || status.battery.is_some_and(|level| level > 100) {
+            return None;
+        }
+        Some(status)
+    }
+
+    async fn command(&self, _: Action) -> Outcome {
+        Outcome::Rejected
+    }
 }
 
 struct HomeAssistant {
@@ -69,6 +120,9 @@ struct HomeAssistant {
 }
 
 pub fn configured(config: &Config) -> Option<Arc<dyn Vacuum>> {
+    if let Some(path) = &config.ecovacs_status_file {
+        return Some(Arc::new(Ecovacs(path.clone())));
+    }
     let entity = config.ha_vacuum_entity.as_deref()?.trim();
     let id = entity.strip_prefix("vacuum.")?;
     if id.is_empty()
@@ -114,6 +168,9 @@ struct EntityState {
 
 #[async_trait]
 impl Vacuum for HomeAssistant {
+    fn can_command(&self) -> bool {
+        true
+    }
     async fn status(&self) -> Option<Status> {
         let url = format!(
             "{}/api/states/{}",
@@ -137,6 +194,8 @@ impl Vacuum for HomeAssistant {
             .map(|v| v as u8);
         Some(Status {
             state: data.state,
+            station: None,
+            observed_at: None,
             battery,
         })
     }

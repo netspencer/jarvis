@@ -327,6 +327,7 @@ pub fn build_control_router(state: AppState) -> Router {
         .route("/api/auth/pair", post(control_pair))
         .route("/api/auth/logout", post(control_logout))
         .route("/api/snapshot", get(control_snapshot))
+        .route("/api/vacuum/map", get(control_vacuum_map))
         .route("/api/vacuum", get(control_vacuum))
         .route("/api/commands", post(control_commands))
         .route(
@@ -492,6 +493,8 @@ struct ControlAuthStatusResponse {
     profile: &'static str,
     cloud_voice_enabled: bool,
     vacuum_enabled: bool,
+    vacuum_control: bool,
+    vacuum_map: bool,
     home_scene_name: Option<String>,
 }
 
@@ -513,6 +516,13 @@ async fn control_auth_status(
         role: device.as_ref().map(|d| d.role),
         profile: state.config.profile.as_str(),
         cloud_voice_enabled: state.config.cloud_voice_enabled,
+        vacuum_control: device.is_some() && state.household.vacuum_control_enabled(),
+        vacuum_map: device.is_some()
+            && state
+                .config
+                .ecovacs_status_file
+                .as_ref()
+                .is_some_and(|p| p.with_file_name("ecovacs-map.svg").is_file()),
         vacuum_enabled: device.is_some() && state.household.vacuum.is_some(),
         home_scene_name: device
             .as_ref()
@@ -656,6 +666,36 @@ struct ReminderIdArgs {
 #[derive(Deserialize)]
 struct ActivateSceneArgs {
     scene_name: String,
+}
+
+async fn control_vacuum_map(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    check_origin(&headers, &state.control_origins, false)?;
+    authenticate_controller(&state, &headers).await?;
+    let missing = || ApiError::new(StatusCode::NOT_FOUND, "No vacuum map available.");
+    let path = state
+        .config
+        .ecovacs_status_file
+        .as_ref()
+        .ok_or_else(missing)?
+        .with_file_name("ecovacs-map.svg");
+    let svg = tokio::fs::read(path).await.map_err(|_| missing())?;
+    Ok((
+        [
+            ("content-type", "image/svg+xml"),
+            ("cache-control", "private, no-store"),
+            (
+                "content-security-policy",
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            ),
+            ("x-content-type-options", "nosniff"),
+            ("cross-origin-resource-policy", "same-origin"),
+        ],
+        svg,
+    )
+        .into_response())
 }
 
 async fn control_vacuum(

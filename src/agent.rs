@@ -343,7 +343,7 @@ impl AgentModel for ScriptedModel {
             }]));
         }
 
-        if input.tools.iter().any(|t| t.name == "vacuum_command") {
+        if input.tools.iter().any(|t| t.name == "vacuum_status") {
             let action = match lower.trim_end_matches(['.', '?']) {
                 "start vacuum" | "start the vacuum" | "resume the vacuum" => Some("start"),
                 "pause vacuum" | "pause the vacuum" => Some("pause"),
@@ -352,6 +352,11 @@ impl AgentModel for ScriptedModel {
                 _ => None,
             };
             if let Some(action) = action {
+                if action != "status" && !input.tools.iter().any(|t| t.name == "vacuum_command") {
+                    return Ok(ModelStepOutput::FinalText(
+                        "This vacuum connection is read-only.".into(),
+                    ));
+                }
                 if !input.prior_steps.is_empty() {
                     return Ok(ModelStepOutput::FinalText(String::new()));
                 }
@@ -703,9 +708,17 @@ pub async fn run_agent_turn(
         .home_client
         .as_ref()
         .map(|h| h.configured_scene_name());
-    let tools = available_tool_definitions(home_scene_name, runtime.vacuum.is_some());
+    let tools = available_tool_definitions(
+        home_scene_name,
+        runtime.vacuum.is_some(),
+        runtime.vacuum_control_enabled(),
+    );
     let mut system_prompt = build_system_prompt(&runtime.timezone, home_scene_name);
-    if runtime.vacuum.is_some() {
+    if runtime.vacuum.is_some() && !runtime.vacuum_control_enabled() {
+        system_prompt.push_str(
+            " You can read vacuum and station status only. No vacuum commands are available.",
+        );
+    } else if runtime.vacuum_control_enabled() {
         system_prompt.push_str(" You can also check the vacuum or act on explicit immediate start, pause, and dock requests. Room selection and scheduling are unavailable. Never substitute whole-house cleaning or retry an uncertain command.");
     }
     let (last_topic, session_exchanges) = session_memory.get_context(&caller.id);
