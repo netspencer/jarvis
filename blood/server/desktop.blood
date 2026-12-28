@@ -1,0 +1,178 @@
+namespace server
+
+@derive(Copy, Eq)
+priv enum DesktopMsg { Refresh, Check(u64), Select(u64), Confirm, Cancel }
+
+priv struct Desktop {
+    house:std.json.Value = .Null
+    vacuum:std.json.Value = .Null
+    layout:std.json.Value = .Null
+    edit:bool = false
+    control:bool = false
+    selected:Option<u64> = .None
+    notice:str = ""
+}
+
+priv fn local_request(path:str,body:str) -> std.json.Value needs {System,std.sys.Fs,std.sys.Env} {
+    let file=setting("JARVIS_AGENT_FILE")
+    if file.is_empty() && !env("HOME").is_empty() { file="${env("HOME")}/Library/Application Support/Jarvis/desktop.token" }
+    if file.is_empty() { return .Null }
+    let token=read_file(file).trim()
+    if token.len()!=64 || !std.enc.is_lower_hex(token) { return .Null }
+    let raw=setting("JARVIS_DESKTOP_PORT")
+    let port=if raw.is_empty() { if setting("JARVIS_DESKTOP")=="1" {18799u16} else {8799u16} } else { std.num.parse_u16(raw) ?? 0 }
+    if port<1024 { return .Null }
+    web("http://127.0.0.1:$port/v1/$path","Authorization: Bearer $token\nContent-Type: application/json",body)
+}
+
+priv fn local_call(name:str,args:str) -> std.json.Value needs {System,std.sys.Fs,std.sys.Env} {
+    local_request("call","{\"name\":${quote(name)},\"arguments\":$args}")
+}
+
+priv fn refresh_desktop() -> Desktop needs {System,std.sys.Fs,std.sys.Env} {
+    let tools=core.field(local_request("tools",""),"tools")
+    let s=Desktop {}
+    if tools.len()==0 {
+        s.notice="Check the agent token file and local connection."
+        return s
+    }
+    for i in 0..tools.len() {
+        let name=core.text(tools.at(i) ?? .Null,"name")
+        if name=="groceries.set_checked" { s.edit=true }
+        if name=="vacuum.clean_room" { s.control=true }
+    }
+    s.house=local_call("house.snapshot","{}")
+    if s.house.is_null() { return Desktop {notice:"Unable to load household data."} }
+    s.vacuum=local_call("vacuum.status","{}")
+    s.layout=local_call("vacuum.rooms","{}")
+    s
+}
+
+priv fn room_selection(s:Desktop,index:u64) -> std.json.Value {
+    if !s.control { return .Null }
+    let room=core.field(s.layout,"rooms").at(index) ?? .Null
+    let id=core.field(room,"id")
+    let rev=core.text(core.field(s.vacuum,"tracking"),"revision")
+    if id.as_u64().is_none() || !smarthome.can_start(s.layout,s.vacuum,rev,id.encode()) { return .Null }
+    room
+}
+
+priv fn desk_draw(s:Desktop,mut v:ui.View<DesktopMsg>) {
+    let bg=v.style(ui.Style {pad:ui.Insets.all(24.0),bg:.Some(ui.Color.from_rgb(0x141b1au32,1.0))})
+    let card=v.style(ui.Style {radius:16.0,pad:ui.Insets.all(18.0),bg:.Some(ui.Color.from_rgb(0x222d2au32,1.0))})
+    let large=v.style(ui.Style {font:ui.Font {scale:1.75,face:ui.FACE_USER}})
+    let accent=v.style(ui.Style {color:.Some(ui.Color.from_rgb(0xbde4c5u32,1.0)),font:ui.Font {scale:1.12,face:ui.FACE_USER}})
+    let muted=v.style(ui.Style {color:.Some(ui.Color.from_rgb(0xb5c4bdu32,1.0))})
+    let link=if s.house.is_null() { "Disconnected" } else if s.control { "Device control" } else if s.edit { "Can edit" } else { "Read only" }
+    v.col("home",ui.Box {h:.Fill,gap:16.0,style:bg}) { mut v =>
+        v.key(ui.KeyIn.Char {ch:'r'},ui.Mods {cmd:true},.Refresh)
+        v.key(ui.KeyIn.Escape,ui.Mods {},.Cancel)
+        v.row("header",ui.Box {gap:12.0,align:.Center}) { mut v =>
+            v.text("brand","Jarvis",large)
+            v.spacer("space",.Fill,.Hug)
+            v.text("role",link,muted)
+            v.button("refresh","Refresh",.Refresh)
+        }
+        if !s.notice.is_empty() { v.text("notice",s.notice,accent) }
+        if !s.house.is_null() {
+            v.scroll("content",ui.Box {h:.Fill,gap:16.0}) { mut v =>
+                v.col("robot",ui.Box {style:card,gap:10.0}) { mut v =>
+                    v.text("title","Vacuum",accent)
+                    let state=core.text(s.vacuum,"state")
+                    let label=if state.is_empty() || state=="unavailable" {"Unavailable"} else {state}
+                    let battery=core.field(s.vacuum,"battery")
+                    let level=if battery.is_number() { "   ·   ${battery.encode()}% battery" } else { "" }
+                    v.text("state","$label$level",large)
+                    let station=core.text(s.vacuum,"station")
+                    if !station.is_empty() { v.text("base","Station   ·   ${station.replace("_"," ")}",muted) }
+                    let rooms=core.field(s.layout,"rooms")
+                    if s.selected is .Some(index) {
+                        let pick=room_selection(s,index)
+                        v.text("confirm","Clean ${core.text(pick,"name")} once?",accent)
+                        v.row("actions",ui.Box {gap:10.0}) { mut v =>
+                            v.button("cancel","Cancel",.Cancel)
+                            v.button("clean","Start cleaning",.Confirm)
+                        }
+                    } else {
+                        for i in 0..rooms.len() {
+                            let room=rooms.at(i) ?? .Null
+                            v.row_ix(i,ui.Box {align:.Center,gap:12.0}) { mut v =>
+                                v.label(core.text(room,"name"))
+                                v.spacer("gap",.Fill,.Hug)
+                                if !room_selection(s,i).is_null() { v.button("select","Clean…",.Select(i)) }
+                            }
+                        }
+                    }
+                }
+                v.col("groceries",ui.Box {style:card,gap:10.0}) { mut v =>
+                    let items=core.field(s.house,"groceries")
+                    v.text("title","Groceries   ·   ${items.len()}",accent)
+                    if items.len()==0 { v.text("empty","Nothing on the list",muted) }
+                    for i in 0..items.len() {
+                        let item=items.at(i) ?? .Null
+                        let done=core.flag(item,"checked")
+                        v.row_ix(i,ui.Box {align:.Center,gap:10.0}) { mut v =>
+                            if s.edit { v.button("check",if done {"Uncheck"} else {"Got it"},.Check(i)) }
+                            let title="${core.text(item,"name")}  ${core.text(item,"quantity")}"
+                            if done { v.text("item","✓  $title",muted) } else { v.label(title) }
+                        }
+                    }
+                }
+                v.col("reminders",ui.Box {style:card,gap:10.0}) { mut v =>
+                    let reminders=core.field(s.house,"reminders")
+                    v.text("title","Reminders   ·   ${reminders.len()}",accent)
+                    if reminders.len()==0 { v.text("empty","No upcoming reminders",muted) }
+                    for i in 0..reminders.len() {
+                        let item=reminders.at(i) ?? .Null
+                        v.label("${core.text(item,"title")}    ·    ${core.text(item,"due_local_display")}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn desk_on(mut s:Desktop,move msg:DesktopMsg,move cmds:ui.Cmds<DesktopMsg>) -> ui.Cmds<DesktopMsg> needs {System,std.sys.Fs,std.sys.Env} {
+    {
+        let reply:std.json.Value=.Null
+        match msg {
+            .Refresh => s=refresh_desktop()
+            .Cancel => s.selected=.None
+            .Select(i) => { if !room_selection(s,i).is_null() { s.selected=.Some(i) } }
+            .Check(i) => {
+                let item=core.field(s.house,"groceries").at(i) ?? .Null
+                if !s.edit || item.is_null() { return move cmds }
+                let checked=!core.flag(item,"checked")
+                reply=local_call("groceries.set_checked","{\"id\":${quote(core.text(item,"id"))},\"checked\":$checked,\"request_id\":${quote(uuid())}}")
+            }
+            .Confirm => {
+                let .Some(i)=s.selected else { return move cmds }
+                let pick=room_selection(s,i)
+                if pick.is_null() { return move cmds }
+                s.selected=.None
+                reply=local_call("vacuum.clean_room","{\"room_id\":${core.num(pick,"id")},\"revision\":${quote(core.text(s.layout,"revision"))},\"request_id\":${quote(uuid())}}")
+            }
+        }
+        if msg is .Confirm || msg is .Check(_) {
+            s=refresh_desktop()
+            s.notice=if reply.is_null() { "No confirmation. Check status before retrying." } else { core.text(reply,"message") }
+        }
+    }
+    move cmds
+}
+
+priv fn desktop() -> u8 needs {System,std.sys.Fs,std.sys.Env,ui.WindowHost} {
+    let initial=refresh_desktop()
+    ui.run("Jarvis",540.0,680.0,move initial,desk_draw,desk_on)
+}
+
+test "desktop only offers control for a verified room and an authorized grant" {
+    let s=Desktop {house:parse("{}"),layout:parse(r#"{"revision":"r","rooms":[{"id":7,"name":"Study"}]}"#),
+        vacuum:parse(r#"{"state":"docked","tracking":{"revision":"r"}}"#)}
+    assert room_selection(s,0).is_null()
+    s.control=true
+    assert core.num(room_selection(s,0),"id")==7
+    assert room_selection(s,1).is_null()
+    s.vacuum=parse(r#"{"state":"cleaning","tracking":{"revision":"r"}}"#)
+    assert room_selection(s,0).is_null()
+}

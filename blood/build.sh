@@ -24,6 +24,7 @@ bundle display.js public/jarvis-tv.js
 cp display.html public/display.html
 ./pack.sh
 node --test agent.test.mjs
+./mac-app.sh
 if [ "${1:-}" = --with-baseline ]; then
   npm --prefix ../web run build
   assets=../web/dist/assets

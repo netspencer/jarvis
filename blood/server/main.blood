@@ -186,8 +186,12 @@ priv layer Jarvis: http.App needs {std.sys.Fs,std.sys.Env,System} {
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
-    provide { std.sys.Host, System, Jarvis } {
-        let mode = std.sys.Env.arg(0) ?? "serve"
+    provide { std.sys.Host, System, Jarvis, ui.WindowHost } {
+        let mode = std.sys.Env.arg(0) ?? (if setting("JARVIS_DESKTOP")=="1" { "desktop" } else { "serve" })
+        if mode=="desktop" {
+            if desktop()!=0 { std.sys.Stdio.write_out("Cannot open native window.\n")? }
+            return
+        }
         if mode=="enroll" {
             std.sys.Stdio.write_out(if enroll() {"Ecovacs session saved in Keychain.\n"} else {"Enrollment canceled or unavailable.\n"})?
             return
@@ -243,7 +247,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, http.RouteConflict } {
                     }
                 }
                 "watch" => watch()?
-                _ => std.sys.Stdio.write_out("Expected serve, display, agent, grant NAME [read|edit|control], probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler, schedule, backup FILE, restore FILE or verify.\n")?
+                _ => std.sys.Stdio.write_out("Expected desktop, serve, display, agent, connector, link NAME [read|edit|control], grant NAME [read|edit|control], probe, watch, enroll, forget, pair NAME, display-code NAME, devices, revoke ID, scheduler, schedule, backup FILE, restore FILE or verify.\n")?
             }
             return
         }

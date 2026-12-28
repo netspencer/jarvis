@@ -13,12 +13,15 @@ Blood 0.0.25 compiles the native services and the browser state machines. Both w
 | [blood-web at 0cad9e7](https://github.com/anomalyco/blood-web/tree/0cad9e775519704e4b986a0b8c9a15ffa6078bd4) | Its islands and DOM patcher are promising. The project describes itself as very early and lists an HTTP host as missing. A retained Three.js canvas keeps the orbit camera, picking and GPU resources alive independently of UI updates. Revisit the patcher if more controls need incremental updates. |
 | [Blood HTTP package](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md) | Upstream calls its TLS and crypto early and unaudited. Bind to loopback, contact a fixed local service, and keep external TLS, cloud login and secrets out of the experiment. |
 | [Kit Langton’s announcement on X](https://x.com/kitlangton/status/2135472599459320165), [follow-up](https://x.com/kitlangton/status/2135472601015427407), [Blood’s request for ports](https://x.com/blood_lang/status/2135520165886587268) and [demo](https://x.com/blood_lang/status/2135521645368615173) | These posts helped identify the project and other experiments. They do not establish production readiness or Jarvis performance. We based the decision on the source above and local runs. |
-| [Blood desktop UI](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/ui) | A future Mac app can call the same core events and read the same state. Prototype a native status window first. The current HTML fragments and Three.js renderer are web-specific. |
+| [Blood desktop UI](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/ui) | The [native Mac window](../blood/server/desktop.blood) uses Blood UI and the same scoped HTTP tools as remote clients. The 3D renderer remains web-specific. |
 
 ## What runs
 
 | Process | Responsibility |
 | --- | --- |
+| `bin/jarvis desktop` | Native Mac client using a private [local or Rex-forwarded grant](home-mac.md). |
+| `bin/jarvis agent` | Local [HTTP and MCP tools](house-protocol.md) on 127.0.0.1:8799. |
+| `bin/jarvis connector` | Optional OAuth and Poppy integration on 127.0.0.1:8800, with a separately operated HTTPS front end. |
 | `bin/jarvis serve` | The [controller](http://127.0.0.1:8797/) and same-origin HTTP API. Blood validates pairing, session roles, origin and host. It handles the home snapshot, assistant turns, command receipts, groceries, reminders, room requests and model delivery. |
 | `bin/jarvis display` | The [presentation display](http://127.0.0.1:8798/) and separate display-only API. Polling, acknowledgement deadlines, session expiry and local blanking protect the grocery card. This listener does not serve controller routes. |
 | `bin/jarvis scheduler` | Marks due reminders and expires stale display cards, interrupted turns and unclaimed jobs, even with no browser open. |
@@ -30,7 +33,7 @@ The Rust implementation, Python discovery script and React frontend remain for c
 
 ## Build and run on Apple Silicon
 
-Install Xcode command line tools, Node and npm. The build targets Homebrew under `/opt/homebrew`. Use the pinned [Blood installer](https://blood-lang.org/install.sh) and LLVM with wasm32 support.
+Install Xcode command line tools, Node and npm. The build targets Homebrew under `/opt/homebrew`. Apple Clang builds the native application. Homebrew LLVM builds the browser module. Use the pinned [Blood installer](https://blood-lang.org/install.sh) and LLVM with wasm32 support.
 
 ```sh
 brew install llvm lld xz zstd openssl
@@ -45,7 +48,7 @@ npm ci --prefix web
 (cd blood && bin/jarvis display-code "Presentation display")
 ```
 
-Use the two five-minute codes on their respective pages. Never paste codes in an issue or log. `preview.sh` runs this login's loopback services. Use `./blood/preview.sh stop` to unload them. After rebuilding, stop and start to pick up the new executable. The CLI needs the `blood/` working directory for assets and schema files. Use `bin/jarvis devices` and `bin/jarvis revoke ID` locally.
+Use the two five-minute codes on their respective pages. Never paste codes in an issue or log. `preview.sh` runs this login's loopback services. Use `./blood/preview.sh stop` to unload them. After rebuilding, stop and start to pick up the new executable. The binary embeds both web clients and database migrations. Set an absolute `JARVIS_DB` outside the `blood/` working directory. Use `bin/jarvis devices` and `bin/jarvis revoke ID` locally.
 
 The default database is `.local/native/house.sqlite`. Set `JARVIS_DB` to an absolute file in a private directory for a different instance. Keep the original household runtime separate. A copied database has independent edits and revocation state. Cookies on the same host can overlap across ports. Use separate browser profiles for independent installations. Never run two observers issuing commands to the same physical device.
 

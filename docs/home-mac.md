@@ -22,6 +22,18 @@ Run `./blood/rex.sh home-mac` with the exact configured label. Keep the process 
 
 Keep the hostname spelling shown. The listener accepts only its own host or an explicitly configured `JARVIS_REX_PORT` and checks browser origins. The preview does not opt in. The display and public connector have no Rex alias. Only run local clients on trusted machines. Test a disposable local tunnel on a running Rex server with `./blood/check-rex.sh`.
 
+## Native Mac client
+
+Build on the client Mac with `./blood/build.sh`. The native Blood window uses the local agent protocol over loopback. It never needs the home database, a Keychain session for the robot or an OAuth secret. The optional `blood/bin/Jarvis.app` is an ad hoc signed Finder bundle around the same binary. Its default connection is the forwarded agent at 127.0.0.1:18799. Store a named grant from the home Mac in a private file at `~/Library/Application Support/Jarvis/desktop.token` on the client with mode 0600. Use a trusted transfer channel. Start the Rex forward before opening the app.
+
+For the local machine, `bin/jarvis desktop` defaults to 127.0.0.1:8799. To supply your own private file or select a forwarded port, use the following from the blood directory.
+
+```sh
+JARVIS_AGENT_FILE="$PWD/../.local/reader.token" JARVIS_DESKTOP_PORT=18799 bin/jarvis desktop
+```
+
+Use Refresh or Command-R to fetch a new snapshot. The app shows vacuum and station status, room names, groceries and reminders. Editing a list needs an edit grant. Cleaning a room needs control, verified status and room selection followed by confirmation. The server rechecks the current map and robot before dispatch. The native window is a first client with manual refresh and synchronous requests. Use the web controller for live 3D tracking, replay and voice.
+
 ## Shared access
 
 Use the per-account Rex server on macOS. [Shared Server](https://www.superlogical.com/rex/docs/linux/shared-server) and [Login Server](https://www.superlogical.com/rex/docs/linux/login-server) are documented for Linux and FreeBSD. If you add a gateway, use the former only for operators who intentionally share the same OS privileges and history. The latter maps callers to separate accounts. Neither replaces Jarvis pairing, OAuth or per-agent grants. Do not give a household integration a shell to reach its tools. Keep the database and device credentials off a shared gateway.

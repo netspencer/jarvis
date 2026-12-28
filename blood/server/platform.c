@@ -276,9 +276,11 @@ int32_t jv_fetch(const char *u,size_t nu,const char *h,size_t nh,const void *bod
         list=next;
     }
     curl_easy_setopt(c,CURLOPT_URL,url);
+    // A loopback bearer credential must never be sent to a configured HTTP proxy.
+    curl_easy_setopt(c,CURLOPT_NOPROXY,"127.0.0.1,localhost");
     curl_easy_setopt(c,CURLOPT_HTTPHEADER,list);
     curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT_MS,5000L);
-    curl_easy_setopt(c,CURLOPT_TIMEOUT_MS,25000L);
+    curl_easy_setopt(c,CURLOPT_TIMEOUT_MS,strncmp(url,"http://127.0.0.1:",17)==0 ? 3500L : 25000L);
     curl_easy_setopt(c,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,append_body);
     if (nb) {
